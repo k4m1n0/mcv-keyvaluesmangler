@@ -7,6 +7,7 @@ namespace WeaponDamageCalc;
 
 public partial class Form1
 {
+    #region 选择保存检测
     private void WeaponSelectedL(object? sender, EventArgs e)
     {
         if (initializing)
@@ -149,6 +150,9 @@ public partial class Form1
         return a.Value == b.Value;
     }
 
+    #endregion
+    #region 联动刷新
+
     private void SliderChangedL(object? sender, EventArgs e)
     {
         if (updatingControls) return;
@@ -220,6 +224,9 @@ public partial class Form1
     {
         UpdateAllDamage();
     }
+
+    #endregion
+    #region 保存导入导出
 
     private async void BtnSave_Click(object? sender, EventArgs e)
     {
@@ -311,6 +318,7 @@ public partial class Form1
             if (currentWeaponLeft != null) SaveControlsToWeapon(currentWeaponLeft, true);
             if (currentWeaponRight != null) SaveControlsToWeapon(currentWeaponRight, false);
         }
+        var originalTitle = this.Text;
         try
         {
             CsvService.SaveWeapons(Path.Combine(AppContext.BaseDirectory, "weapons.csv"), weapons);
@@ -322,7 +330,6 @@ public partial class Form1
             Clipboard.SetText("wpn_reload_script all");
             btn.Text = "wpn_reload_script all";
             btn.Tag = false;
-            var originalTitle = this.Text;
             this.Text = "Exported!";
             await Task.Delay(1145);
             this.Text = originalTitle;
@@ -331,6 +338,7 @@ public partial class Form1
         {
             btn.Text = "wpn_reload_script all";
             btn.Tag = false;
+            this.Text = originalTitle;
             MessageBox.Show($"Quick export failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
@@ -404,4 +412,5 @@ public partial class Form1
             cmbWeaponsR.DroppedDown = true;
         }
     }
+    #endregion
 }
