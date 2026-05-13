@@ -32,6 +32,7 @@ public partial class Form1 : Form
 
     private string lastScriptsDir = "";
     private bool refreshing = false;
+    private int saveLock = 0;
     private bool isTopmost = false;
 
     private PanelRenderer spreadRenderer = null!;
@@ -334,13 +335,12 @@ public partial class Form1 : Form
     {
         if (currentWeaponLeft != null && currentWeaponRight != null)
         {
-            SaveControlsToWeapon(currentWeaponLeft, true);
-            CopyWeaponDataFields(currentWeaponLeft, currentWeaponRight);
-            LoadWeaponToControls(currentWeaponRight, false);
+            var temp = new WeaponData();
+            SaveControlsToWeapon(temp, true);
+            LoadWeaponToControls(temp, false);
             UpdateAllDamage();
             pnlSpread.Invalidate();
             pnlRecoil.Invalidate();
-            StoreSnapshot(true);
         }
     }
 
@@ -348,13 +348,12 @@ public partial class Form1 : Form
     {
         if (currentWeaponRight != null && currentWeaponLeft != null)
         {
-            SaveControlsToWeapon(currentWeaponRight, false);
-            CopyWeaponDataFields(currentWeaponRight, currentWeaponLeft);
-            LoadWeaponToControls(currentWeaponLeft, true);
+            var temp = new WeaponData();
+            SaveControlsToWeapon(temp, false);
+            LoadWeaponToControls(temp, true);
             UpdateAllDamage();
             pnlSpread.Invalidate();
             pnlRecoil.Invalidate();
-            StoreSnapshot(true);
         }
     }
 
