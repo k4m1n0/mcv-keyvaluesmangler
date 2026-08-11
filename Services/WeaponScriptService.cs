@@ -13,23 +13,42 @@ public static class WeaponScriptService
 {
     #region 字段映射表
 
-    //备选数值模式 dov_stats和zombie_stats在游戏内互斥 但结构完全相同
+    internal static string ReadScriptFile(string sPath)
+    {
+        try
+        {
+            byte[] rgBytes = File.ReadAllBytes(sPath);
+            if (rgBytes.Length >= 2 && rgBytes[0] == 0xFF && rgBytes[1] == 0xFE)
+                return Encoding.Unicode.GetString(rgBytes);
+            if (rgBytes.Length >= 2 && rgBytes[0] == 0xFE && rgBytes[1] == 0xFF)
+                return Encoding.BigEndianUnicode.GetString(rgBytes);
+            if (rgBytes.Length >= 3 && rgBytes[0] == 0xEF && rgBytes[1] == 0xBB && rgBytes[2] == 0xBF)
+                return Encoding.UTF8.GetString(rgBytes);
+            return Encoding.UTF8.GetString(rgBytes);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, $"WeaponScriptService.ReadScriptFile: {sPath}");
+            return string.Empty;
+        }
+    }
+
     public enum AltStatMode { Dov, Zombie }
 
-    private static readonly Dictionary<AltStatMode, string> AltStatBlockNames = new()
+    private static readonly Dictionary<AltStatMode, string> mpAltStatBlockNames = new()
     {
         [AltStatMode.Dov] = "dov_stats",
         [AltStatMode.Zombie] = "zombie_stats",
     };
 
-    private static readonly HashSet<string> NonFirearmTypes = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> hsNonFirearmTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "GrenadeLauncher", "RocketLauncher", "Melee", "Equipment",
         "SmokeGrenade", "Grenade", "RifleGrenade", "C4",
         "Crossbow", "Flaregun", "Flamethrower", "Incendiary", "Fists", "Mine"
     };
 
-    private static readonly Dictionary<string, string> CsvToScriptMap = new()
+    internal static readonly Dictionary<string, string> mpCsvToScript = new()
     {
         ["SupportedFireModes"] = "SupportedFireModes",
         ["default_clip"] = "default_clip",
@@ -75,518 +94,853 @@ public static class WeaponScriptService
         ["WoodDamageModifier"] = "WoodDamageModifier",
         ["OtherDamageModifier"] = "OtherDamageModifier",
         ["NearwallDistance"] = "NearwallDistance",
-        ["primary_ammo"] = "primary_ammo",
         ["clip_size"] = "clip_size",
         ["SecondaryFireRate"] = "SecondaryFireRate",
         ["IronSight"] = "IronSight",
     };
 
-    internal static readonly Dictionary<string, Action<WeaponData, string>> FieldSetters = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly Dictionary<string, Action<WeaponData, string>> mpFieldSetters = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["SupportedFireModes"] = (w, v) => w.FireModes = v,
-        ["default_clip"] = (w, v) => { if (int.TryParse(v, out int r)) w.DefaultClip = r; },
-        ["ExtraBulletChamber"] = (w, v) => { if (int.TryParse(v, out int r)) w.ExtraBulletChamber = r; },
-        ["bullets_per_shot"] = (w, v) => { if (int.TryParse(v, out int r)) w.BulletsPerShot = r; },
-        ["FireRate"] = (w, v) => { if (int.TryParse(v, out int r)) w.FireRate = r; },
-        ["BulletSpreadDegrees"] = (w, v) => { if (TryParseDouble(v, out double r)) w.BulletSpread = r; },
-        ["BulletSpreadDegreesIronsighted"] = (w, v) => { if (TryParseDouble(v, out double r)) w.BulletSpreadDegreesIronsighted = r; },
-        ["BulletSpreadDegreesBipod"] = (w, v) => { if (TryParseDouble(v, out double r)) w.BulletSpreadDegreesBipod = r; },
-        ["BulletSpreadDegreesBipodIronsighted"] = (w, v) => { if (TryParseDouble(v, out double r)) w.BulletSpreadDegreesBipodIronsighted = r; },
-        ["rangemodifier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.RangeModifier = r; },
-        ["IronsightSpeedScale"] = (w, v) => { if (TryParseDouble(v, out double r)) w.IronsightSpeedScale = r; },
-        ["CrouchSpreadMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.CrouchSpreadMultiplier = r; },
-        ["ProneSpreadMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.ProneSpreadMultiplier = r; },
-        ["StandMoveSpreadMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.StandMoveSpreadMultiplier = r; },
-        ["SneakMoveSpreadMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.SneakMoveSpreadMultiplier = r; },
-        ["CrouchMoveSpreadMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.CrouchMoveSpreadMultiplier = r; },
-        ["JumpSpreadMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.JumpSpreadMultiplier = r; },
-        ["DamageHeadMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.DamageHeadMultiplier = r; },
-        ["DamageChestMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.DamageChestMultiplier = r; },
-        ["DamageStomachMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.DamageStomachMultiplier = r; },
-        ["DamageLegMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.DamageLegMultiplier = r; },
-        ["DamageArmMultiplier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.DamageArmMultiplier = r; },
-        ["DamageGeneric"] = (w, v) => { if (TryParseDouble(v, out double r)) w.DamageGeneric = r; },
-        ["ShakeScale"] = (w, v) => { if (TryParseDouble(v, out double r)) w.ShakeScale = r; },
-        ["ShakeFreq"] = (w, v) => { if (TryParseDouble(v, out double r)) w.ShakeFreq = r; },
-        ["ShakeDuration"] = (w, v) => { if (TryParseDouble(v, out double r)) w.ShakeDuration = r; },
-        ["CrosshairMinDistance"] = (w, v) => { if (int.TryParse(v, out int r)) w.CrosshairMinDistance = r; },
-        ["CrosshairDeltaDistance"] = (w, v) => { if (int.TryParse(v, out int r)) w.CrosshairDeltaDistance = r; },
-        ["weight"] = (w, v) => { if (TryParseDouble(v, out double r)) w.Weight = r; },
-        ["ZMBuyPrice"] = (w, v) => { if (int.TryParse(v, out int r)) w.ZMBuyPrice = r; },
-        ["ZMWeight"] = (w, v) => { if (int.TryParse(v, out int r)) w.ZMWeight = r; },
-        ["recoilpushbackvalue"] = (w, v) => { if (TryParseDouble(v, out double r)) w.RecoilPushbackValue = r; },
-        ["ironsightwalkbobbingstrength"] = (w, v) => { if (TryParseDouble(v, out double r)) w.IronsightWalkBobbingStrength = r; },
-        ["MetalPenetrationDepth"] = (w, v) => { if (TryParseDouble(v, out double r)) w.MetalPenetrationDepth = r; },
-        ["GlassPenetrationDepth"] = (w, v) => { if (TryParseDouble(v, out double r)) w.GlassPenetrationDepth = r; },
-        ["ConcretePenetrationDepth"] = (w, v) => { if (TryParseDouble(v, out double r)) w.ConcretePenetrationDepth = r; },
-        ["WoodPenetrationDepth"] = (w, v) => { if (TryParseDouble(v, out double r)) w.WoodPenetrationDepth = r; },
-        ["OtherPenetrationDepth"] = (w, v) => { if (TryParseDouble(v, out double r)) w.OtherPenetrationDepth = r; },
-        ["MetalDamageModifier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.MetalDamageModifier = r; },
-        ["GlassDamageModifier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.GlassDamageModifier = r; },
-        ["ConcreteDamageModifier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.ConcreteDamageModifier = r; },
-        ["WoodDamageModifier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.WoodDamageModifier = r; },
-        ["OtherDamageModifier"] = (w, v) => { if (TryParseDouble(v, out double r)) w.OtherDamageModifier = r; },
-        ["NearwallDistance"] = (w, v) => { if (int.TryParse(v, out int r)) w.NearwallDistance = r; },
-        ["primary_ammo"] = (w, v) => w.PrimaryAmmo = v,
-        ["clip_size"] = (w, v) => w.ClipSize = v,
-        ["SecondaryFireRate"] = (w, v) => { if (int.TryParse(v, out int r)) w.SecondaryFireRate = r; },
-        ["IronSight"] = (w, v) => { if (int.TryParse(v, out int r)) w.IronSight = r; },
+        ["SupportedFireModes"] = (w, sV) => w.FireModes = sV,
+        ["default_clip"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.DefaultClip = iR; },
+        ["ExtraBulletChamber"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.ExtraBulletChamber = iR; },
+        ["bullets_per_shot"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.BulletsPerShot = iR; },
+        ["FireRate"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.FireRate = iR; },
+        ["BulletSpreadDegrees"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.BulletSpread = dR; },
+        ["BulletSpreadDegreesIronsighted"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.BulletSpreadDegreesIronsighted = dR; },
+        ["BulletSpreadDegreesBipod"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.BulletSpreadDegreesBipod = dR; },
+        ["BulletSpreadDegreesBipodIronsighted"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.BulletSpreadDegreesBipodIronsighted = dR; },
+        ["rangemodifier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.RangeModifier = dR; },
+        ["IronsightSpeedScale"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.IronsightSpeedScale = dR; },
+        ["CrouchSpreadMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.CrouchSpreadMultiplier = dR; },
+        ["ProneSpreadMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.ProneSpreadMultiplier = dR; },
+        ["StandMoveSpreadMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.StandMoveSpreadMultiplier = dR; },
+        ["SneakMoveSpreadMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.SneakMoveSpreadMultiplier = dR; },
+        ["CrouchMoveSpreadMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.CrouchMoveSpreadMultiplier = dR; },
+        ["JumpSpreadMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.JumpSpreadMultiplier = dR; },
+        ["DamageHeadMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.DamageHeadMultiplier = dR; },
+        ["DamageChestMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.DamageChestMultiplier = dR; },
+        ["DamageStomachMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.DamageStomachMultiplier = dR; },
+        ["DamageLegMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.DamageLegMultiplier = dR; },
+        ["DamageArmMultiplier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.DamageArmMultiplier = dR; },
+        ["DamageGeneric"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.DamageGeneric = dR; },
+        ["ShakeScale"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.ShakeScale = dR; },
+        ["ShakeFreq"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.ShakeFreq = dR; },
+        ["ShakeDuration"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.ShakeDuration = dR; },
+        ["CrosshairMinDistance"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.CrosshairMinDistance = iR; },
+        ["CrosshairDeltaDistance"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.CrosshairDeltaDistance = iR; },
+        ["weight"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.Weight = dR; },
+        ["ZMBuyPrice"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.ZMBuyPrice = iR; },
+        ["ZMWeight"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.ZMWeight = iR; },
+        ["recoilpushbackvalue"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.RecoilPushbackValue = dR; },
+        ["ironsightwalkbobbingstrength"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.IronsightWalkBobbingStrength = dR; },
+        ["MetalPenetrationDepth"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.MetalPenetrationDepth = dR; },
+        ["GlassPenetrationDepth"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.GlassPenetrationDepth = dR; },
+        ["ConcretePenetrationDepth"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.ConcretePenetrationDepth = dR; },
+        ["WoodPenetrationDepth"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.WoodPenetrationDepth = dR; },
+        ["OtherPenetrationDepth"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.OtherPenetrationDepth = dR; },
+        ["MetalDamageModifier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.MetalDamageModifier = dR; },
+        ["GlassDamageModifier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.GlassDamageModifier = dR; },
+        ["ConcreteDamageModifier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.ConcreteDamageModifier = dR; },
+        ["WoodDamageModifier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.WoodDamageModifier = dR; },
+        ["OtherDamageModifier"] = (w, sV) => { if (TryParseDouble(sV, out double dR)) w.OtherDamageModifier = dR; },
+        ["NearwallDistance"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.NearwallDistance = iR; },
+        ["primary_ammo"] = (w, sV) => w.PrimaryAmmo = sV,
+        ["clip_size"] = (w, sV) => w.ClipSize = sV,
+        ["SecondaryFireRate"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.SecondaryFireRate = iR; },
+        ["IronSight"] = (w, sV) => { if (int.TryParse(sV, out int iR)) w.IronSight = iR; },
     };
 
-    private static Dictionary<string, string> LoadPrintNameMap(string csvPath)
+    private static Dictionary<string, string> LoadPrintNameMap(string sCsvPath)
     {
-        var map = new Dictionary<string, string>();
-        if (!File.Exists(csvPath)) return map;
+        var mpMap = new Dictionary<string, string>();
+        if (!File.Exists(sCsvPath)) return mpMap;
 
         try
         {
-            var weapons = CsvService.LoadWeapons(csvPath);
-            foreach (var w in weapons)
+            var rgWeapons = CsvService.LoadWeapons(sCsvPath);
+            foreach (var w in rgWeapons)
             {
                 if (!string.IsNullOrEmpty(w.ScriptName) && !string.IsNullOrEmpty(w.PrintName))
-                    map[w.ScriptName] = w.PrintName;
+                    mpMap[w.ScriptName] = w.PrintName;
             }
         }
-        catch { }
-        return map;
+        catch (Exception ex)
+        {
+            LogService.Error(ex, "WeaponScriptService.LoadPrintNameMap");
+        }
+        return mpMap;
     }
+
+    #endregion
+    #region 公共工具
+
+    //解析WeaponData块的顶层键值对 只收集不嵌套在子块内的键
+    public static Dictionary<string, string> ParseWeaponDataPairs(string sContent)
+    {
+        var mpValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            int iWd = sContent.IndexOf("WeaponData", StringComparison.Ordinal);
+            if (iWd < 0) return mpValues;
+            int iBs = sContent.IndexOf('{', iWd);
+            if (iBs < 0) return mpValues;
+            int iBe = FindMatchingBrace(sContent, iBs);
+            if (iBe < 0 || iBs + 1 >= iBe) return mpValues;
+            string sBlock = sContent.Substring(iBs + 1, iBe - iBs - 1);
+
+            foreach (Match m in Regex.Matches(sBlock, @"""([^""]+)""\s+""([^""]*)""", RegexOptions.Multiline))
+            {
+                string sBefore = sBlock.Substring(0, m.Index);
+                int iOb = 0, iCb = 0;
+                for (int j = 0; j < sBefore.Length; j++)
+                { if (sBefore[j] == '{') iOb++; else if (sBefore[j] == '}') iCb++; }
+                if (iOb == iCb) mpValues[m.Groups[1].Value] = m.Groups[2].Value;
+            }
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, "WeaponScriptService.ParseWeaponDataPairs");
+        }
+        return mpValues;
+    }
+
+    //大括号匹配 忽略字符串内的{}
+    public static int FindMatchingBrace(string sText, int iStart)
+    {
+        int iDepth = 0; bool bInStr = false;
+        for (int i = iStart; i < sText.Length; i++)
+        {
+            if (sText[i] == '"' && (i == 0 || sText[i - 1] != '\\')) bInStr = !bInStr;
+            if (!bInStr) { if (sText[i] == '{') iDepth++; else if (sText[i] == '}') { iDepth--; if (iDepth == 0) return i; } }
+        }
+        return -1;
+    }
+
+    public static string FormatDouble(double d) => d.ToString("0.####", CultureInfo.InvariantCulture);
+
+    public static string FormatClipSize(string sRaw, string sExtraChamber)
+    {
+        if (string.IsNullOrEmpty(sRaw) || sRaw == "-1" || sRaw == "-1/-1" || sRaw == "0/0") return "N/A";
+        if (!sRaw.Contains('/')) return sRaw;
+        var rgParts = sRaw.Split('/');
+        string sMarker = sExtraChamber == "1" ? "[[+1]]" : "";
+        return $"{rgParts[0].Trim()}{sMarker} / {rgParts[1].Trim()}";
+    }
+
+    public static double GetDoubleVal(Dictionary<string, string> mpVals, string sKey) =>
+        mpVals.TryGetValue(sKey, out var sS) && double.TryParse(sS, NumberStyles.Float, CultureInfo.InvariantCulture, out double dD) ? dD : 0;
 
     #endregion
     #region 导出导入
 
-    public static string ExportCsvToScripts(string csvFilePath, string scriptsDir)
+    public static string ExportCsvToScripts(string sCsvFilePath, string sScriptsDir)
     {
-        var log = new List<string>();
-        var weapons = CsvService.LoadWeapons(csvFilePath);
-        int total = weapons.Count;
-        int success = 0;
-        int skipped = 0;
+        var rgLog = new List<string>();
+        LogService.Info($"ExportCsvToScripts: {sCsvFilePath} -> {sScriptsDir}");
+        var rgWeapons = CsvService.LoadWeapons(sCsvFilePath);
+        int iTotal = rgWeapons.Count;
+        int iSuccess = 0;
+        int iSkipped = 0;
+        int iSkippedNoScript = 0;
+        int iSkippedEmptyName = 0;
 
-        log.Add($"CSV -> 脚本导出");
-        log.Add($"CSV: {csvFilePath}");
-        log.Add($"目标目录: {scriptsDir}");
-        log.Add($"共 {total} 把武器");
-        log.Add(new string('-', 50));
+        rgLog.Add($"CSV -> 脚本导出");
+        rgLog.Add($"CSV: {sCsvFilePath}");
+        rgLog.Add($"目标目录: {sScriptsDir}");
+        rgLog.Add($"共 {iTotal} 把武器");
+        rgLog.Add(new string('-', 50));
 
-        for (int i = 0; i < weapons.Count; i++)
+        for (int i = 0; i < rgWeapons.Count; i++)
         {
-            var weapon = weapons[i];
-            string scriptName = weapon.ScriptName;
+            var wWeapon = rgWeapons[i];
+            string sScriptName = wWeapon.ScriptName;
 
-            if (string.IsNullOrEmpty(scriptName))
+            if (string.IsNullOrEmpty(sScriptName))
             {
-                skipped++;
+                iSkipped++;
+                iSkippedEmptyName++;
                 continue;
             }
 
-            string scriptPath = Path.Combine(scriptsDir, scriptName);
+            string sScriptPath = Path.Combine(sScriptsDir, sScriptName);
 
-            if (!File.Exists(scriptPath))
+            if (!File.Exists(sScriptPath))
             {
-                skipped++;
+                iSkipped++;
+                iSkippedNoScript++;
+                LogService.Warn($"ExportCsvToScripts: script not found: {sScriptName}");
                 continue;
             }
-
-            string content = File.ReadAllText(scriptPath);
-            int updated = 0;
-
-            foreach (var map in CsvToScriptMap)
-            {
-                string? csvValue = GetFieldValue(weapon, map.Key, null);
-                if (csvValue == null) continue;
-                string newContent = ReplaceKeyValue(content, map.Value, csvValue);
-                if (newContent != content) { content = newContent; updated++; }
-            }
-
-            string? ru = GetFieldValue(weapon, "ViewSlideRecoil.Up", null);
-            string? rr = GetFieldValue(weapon, "ViewSlideRecoil.Right", null);
-            if (ru != null || rr != null)
-            {
-                content = ReplaceRecoilBlock(content, "ViewSlideRecoil", ru, rr);
-                updated++;
-            }
-
-            string? au = GetFieldValue(weapon, "ViewSlideRecoilIronsight.Up", null);
-            string? ar = GetFieldValue(weapon, "ViewSlideRecoilIronsight.Right", null);
-            if (au != null || ar != null)
-            {
-                content = ReplaceRecoilBlock(content, "ViewSlideRecoilIronsight", au, ar);
-                updated++;
-            }
-
-            File.WriteAllText(scriptPath, content, new UTF8Encoding(false));
-            success++;
-            log.Add($"[{i + 1}/{total}] {scriptName} ({updated} 字段)");
-        }
-
-        log.Add(new string('-', 50));
-        log.Add($"完成: 成功 {success}, 跳过 {skipped}, 总计 {total}");
-        return string.Join("\n", log);
-    }
-
-    //导出备选数值到脚本的dov_stats或zombie_stats块
-    public static void ExportAltStatsToScripts(string csvFilePath, string scriptsDir, AltStatMode mode)
-    {
-        string blockName = AltStatBlockNames[mode];
-        var weapons = CsvService.LoadWeapons(csvFilePath);
-        foreach (var weapon in weapons)
-        {
-            if (string.IsNullOrEmpty(weapon.ScriptName)) continue;
-            string scriptPath = Path.Combine(scriptsDir, weapon.ScriptName);
-            if (!File.Exists(scriptPath)) continue;
-            string content = File.ReadAllText(scriptPath);
-            if (!content.Contains(blockName)) continue;
-            foreach (var map in CsvToScriptMap)
-            {
-                string? csvValue = GetFieldValue(weapon, map.Key, mode);
-                if (csvValue == null) continue;
-                content = WriteAltStatBlockValue(content, map.Value, csvValue, mode);
-            }
-            string? ru = GetFieldValue(weapon, "ViewSlideRecoil.Up", mode);
-            string? rr = GetFieldValue(weapon, "ViewSlideRecoil.Right", mode);
-            if (ru != null || rr != null)
-                content = WriteAltStatRecoilBlock(content, "ViewSlideRecoil", ru, rr, mode);
-            string? au = GetFieldValue(weapon, "ViewSlideRecoilIronsight.Up", mode);
-            string? ar = GetFieldValue(weapon, "ViewSlideRecoilIronsight.Right", mode);
-            if (au != null || ar != null)
-                content = WriteAltStatRecoilBlock(content, "ViewSlideRecoilIronsight", au, ar, mode);
-            File.WriteAllText(scriptPath, content, new UTF8Encoding(false));
-        }
-    }
-
-    //正则地狱
-    public static string ImportScriptsToCsv(string scriptsDir, string outputCsvPath)
-    {
-        var log = new List<string>();
-
-        if (!Directory.Exists(scriptsDir))
-            return $"错误: 目录不存在 - {scriptsDir}";
-
-        var oldPrintNames = LoadPrintNameMap(outputCsvPath);
-
-        string[] files = Directory.GetFiles(scriptsDir, "*.txt");
-        var list = new List<WeaponData>();
-        int total = files.Length;
-        int success = 0, failed = 0, skipped = 0;
-
-        log.Add($"脚本 -> CSV 导入");
-        log.Add($"目录: {scriptsDir}");
-        log.Add($"共 {total} 个文件");
-        log.Add(new string('-', 50));
-
-        for (int i = 0; i < files.Length; i++)
-        {
-            string path = files[i];
-            string name = Path.GetFileName(path);
 
             try
             {
-                string content = File.ReadAllText(path, Encoding.UTF8);
+                string sContent = ReadScriptFile(sScriptPath);
+                int iUpdated = 0;
 
-                if (!IsStandardFirearm(name, content))
+                foreach (var kvpMap in mpCsvToScript)
                 {
-                    skipped++;
-                    log.Add($"[{i + 1}/{total}] 跳过(非枪械): {name}");
-                    continue;
+                    string? sCsvValue = GetFieldValue(wWeapon, kvpMap.Key, null);
+                    if (sCsvValue == null) continue;
+                    string sNewContent = ReplaceKeyValue(sContent, kvpMap.Value, sCsvValue);
+                    if (sNewContent != sContent) { sContent = sNewContent; iUpdated++; }
                 }
 
-                var weapon = new WeaponData { ScriptName = name };
-                int read = 0;
-
-                foreach (var s in FieldSetters)
+                string? sRu = GetFieldValue(wWeapon, "ViewSlideRecoil.Up", null);
+                string? sRr = GetFieldValue(wWeapon, "ViewSlideRecoil.Right", null);
+                if (sRu != null || sRr != null)
                 {
-                    string? val = ExtractValue(content, s.Key);
-                    if (val == null) continue;
-                    s.Value(weapon, val);
-                    read++;
+                    sContent = ReplaceRecoilBlock(sContent, "ViewSlideRecoil", sRu, sRr);
+                    iUpdated++;
                 }
 
-                if (oldPrintNames.TryGetValue(name, out var pn))
-                    weapon.PrintName = pn;
-                else
+                string? sAu = GetFieldValue(wWeapon, "ViewSlideRecoilIronsight.Up", null);
+                string? sAr = GetFieldValue(wWeapon, "ViewSlideRecoilIronsight.Right", null);
+                if (sAu != null || sAr != null)
                 {
-                    var m = Regex.Match(content, @"""printname""\s+""([^""]*)""");
-                    if (m.Success) weapon.PrintName = m.Groups[1].Value;
+                    sContent = ReplaceRecoilBlock(sContent, "ViewSlideRecoilIronsight", sAu, sAr);
+                    iUpdated++;
                 }
 
-                weapon.ViewSlideRecoilUp = ParseRecoilBlock(content, "ViewSlideRecoil", "Up");
-                weapon.ViewSlideRecoilRight = ParseRecoilBlock(content, "ViewSlideRecoil", "Right");
-                weapon.ViewSlideRecoilIronsightUp = ParseRecoilBlock(content, "ViewSlideRecoilIronsight", "Up");
-                weapon.ViewSlideRecoilIronsightRight = ParseRecoilBlock(content, "ViewSlideRecoilIronsight", "Right");
-
-                ImportAltStatBlock(weapon, content, AltStatMode.Dov);
-                ImportAltStatBlock(weapon, content, AltStatMode.Zombie);
-
-                list.Add(weapon);
-                success++;
-                log.Add($"[{i + 1}/{total}] {name} ({read} 字段)");
+                sContent = sContent.TrimEnd('\r', '\n');
+                File.WriteAllText(sScriptPath, sContent, new UTF8Encoding(false));
+                iSuccess++;
+                rgLog.Add($"[{i + 1}/{iTotal}] {sScriptName} ({iUpdated} 字段)");
             }
             catch (Exception ex)
             {
-                failed++;
-                log.Add($"[{i + 1}/{total}] 失败: {name} - {ex.GetType().Name}: {ex.Message}");
+                iSkipped++;
+                rgLog.Add($"[{i + 1}/{iTotal}] 失败: {sScriptName} - {ex.Message}");
+                LogService.Error(ex, $"ExportCsvToScripts: {sScriptName}");
             }
         }
 
-        log.Add(new string('-', 50));
-        log.Add($"解析完成: 成功 {success}, 失败 {failed}, 跳过 {skipped}");
+        rgLog.Add(new string('-', 50));
+        rgLog.Add($"完成: 成功 {iSuccess}, 跳过 {iSkipped} (空名{iSkippedEmptyName} 无脚本{iSkippedNoScript}), 总计 {iTotal}");
+        string sResult = string.Join("\n", rgLog);
+        LogService.Info($"ExportCsvToScripts done: {iSuccess} ok, {iSkipped} skip, {iTotal} total");
+        return sResult;
+    }
 
-        if (success > 0 && File.Exists(outputCsvPath))
+    public static void ExportAltStatsToScripts(string sCsvFilePath, string sScriptsDir, AltStatMode mode)//屎
+    {
+        string sBlockName = mpAltStatBlockNames[mode];
+        LogService.Info($"ExportAltStatsToScripts: {sCsvFilePath} -> {sScriptsDir}, mode={mode}");
+        var rgWeapons = CsvService.LoadWeapons(sCsvFilePath);
+        int iUpdated = 0, iSkipped = 0;
+
+        foreach (var wWeapon in rgWeapons)
+        {
+            if (string.IsNullOrEmpty(wWeapon.ScriptName)) continue;
+            string sScriptPath = Path.Combine(sScriptsDir, wWeapon.ScriptName);
+            if (!File.Exists(sScriptPath)) continue;
+            try
+            {
+                string sContent = ReadScriptFile(sScriptPath);
+                sContent = sContent.Replace("\r\n", "\n").Replace('\r', '\n');
+                string sOriginalContent = sContent;
+
+                bool bHasAnyDiff = false;
+                foreach (var kvpMap in mpCsvToScript)
+                {
+                    if (GetFieldValue(wWeapon, kvpMap.Key, mode) != null)
+                    {
+                        bHasAnyDiff = true;
+                        if (wWeapon.ScriptName.Equals("weapon_ak47.txt", StringComparison.OrdinalIgnoreCase))
+                            LogService.Debug($"hasAnyDiff: {mode} {kvpMap.Key}={GetFieldValue(wWeapon, kvpMap.Key, mode)}");
+                        break;
+                    }
+                }
+                if (!bHasAnyDiff)
+                {
+                    string? sRu = GetFieldValue(wWeapon, "ViewSlideRecoil.Up", mode);
+                    string? sRi = GetFieldValue(wWeapon, "ViewSlideRecoilIronsight.Up", mode);
+                    if (sRu != null || sRi != null)
+                    {
+                        bHasAnyDiff = true;
+                        if (wWeapon.ScriptName.Equals("weapon_ak47.txt", StringComparison.OrdinalIgnoreCase))
+                            LogService.Debug($"hasAnyDiff: {mode} recoil Up={sRu}, IronsightUp={sRi}");
+                    }
+                }
+
+                if (!sContent.Contains(sBlockName) && !sContent.Contains($"//{sBlockName}"))
+                {
+                    if (!bHasAnyDiff) continue;
+                    sContent = InsertAltStatBlock(sContent, sBlockName, mode);
+                }
+
+                sContent = ToggleAltStatBlockComment(sContent, mode, bHasAnyDiff, wWeapon.ScriptName);
+
+                if (sContent.Contains(sBlockName))
+                {
+                    var mBlock = Regex.Match(sContent, $@"{Regex.Escape(sBlockName)}\s*\{{([^}}]*(?:\{{[^}}]*\}}[^}}]*)*)\}}", RegexOptions.Singleline);
+                    if (mBlock.Success)
+                    {
+                        string sFullBlock = mBlock.Value.Replace("\r\n", "\n").Replace('\r', '\n');
+                        string sOriginalBlock = sFullBlock;
+
+                    foreach (var kvpMap in mpCsvToScript)
+                        sFullBlock = ApplyKeyToBlock(sFullBlock, kvpMap.Value, GetFieldValue(wWeapon, kvpMap.Key, mode) ?? "", null);
+
+                        if (sFullBlock != sOriginalBlock)
+                            sContent = sContent.Replace(sOriginalBlock, sFullBlock);
+
+                        foreach (var sRecoil in new[] { "ViewSlideRecoil", "ViewSlideRecoilIronsight" })
+                        {
+                            string? sUp = GetFieldValue(wWeapon, $"{sRecoil}.Up", mode);
+                            string? sRight = GetFieldValue(wWeapon, $"{sRecoil}.Right", mode);
+                            if (sUp != null || sRight != null)
+                                sContent = WriteAltStatRecoilBlock(sContent, sRecoil, sUp, sRight, mode);
+                        }
+                    }
+                }
+
+                if (sContent != sOriginalContent)
+                {
+                    sContent = sContent.TrimEnd('\r', '\n');
+                    File.WriteAllText(sScriptPath, sContent, new UTF8Encoding(false));
+                    iUpdated++;
+                }
+            }
+            catch (Exception ex)
+            {
+                iSkipped++;
+                LogService.Error(ex, $"ExportAltStatsToScripts: {wWeapon.ScriptName}");
+            }
+        }
+        LogService.Info($"ExportAltStatsToScripts done: {iUpdated} updated, {iSkipped} errors");
+    }
+
+    private static string InsertAltStatBlock(string sContent, string sBlockName, AltStatMode mode)
+    {
+        int iInsertIdx = sContent.LastIndexOf("\"ZMWeight\"", StringComparison.Ordinal);
+        if (iInsertIdx < 0) iInsertIdx = sContent.LastIndexOf("// Day of Victory", StringComparison.Ordinal);
+        if (iInsertIdx < 0) iInsertIdx = sContent.LastIndexOf("//---", StringComparison.Ordinal);
+        if (iInsertIdx < 0) return sContent;
+
+        int iLineEnd = sContent.IndexOf('\n', iInsertIdx);
+        if (iLineEnd < 0) return sContent;
+
+        int iLineStart = sContent.LastIndexOf('\n', iInsertIdx);
+        string sIndent = "\t";
+        if (iLineStart >= 0)
+        {
+            string sRefLine = sContent.Substring(iLineStart + 1, iInsertIdx - iLineStart - 1);
+            sIndent = sRefLine.Length - sRefLine.TrimStart().Length > 0
+                ? sRefLine.Substring(0, sRefLine.Length - sRefLine.TrimStart().Length)
+                : "\t";
+        }
+        string sModeLabel = mode == AltStatMode.Dov ? "DoV" : "Zombie Mode";
+        return sContent.Insert(iLineEnd + 1, $"\n{sIndent}// if anything is modified for {sModeLabel}:\n{sIndent}{sBlockName}\n{sIndent}{{\n{sIndent}}}\n{sIndent}//---\n");
+    }
+
+    //正则地狱
+    public static string ImportScriptsToCsv(string sScriptsDir, string sOutputCsvPath)
+    {
+        var rgLog = new List<string>();
+        LogService.Info($"ImportScriptsToCsv: {sScriptsDir} -> {sOutputCsvPath}");
+
+        if (!Directory.Exists(sScriptsDir))
+        {
+            LogService.Error($"ImportScriptsToCsv: directory not found: {sScriptsDir}");
+            return $"错误: 目录不存在 - {sScriptsDir}";
+        }
+
+        var mpOldPrintNames = LoadPrintNameMap(sOutputCsvPath);
+
+        string[] rgFiles = Directory.GetFiles(sScriptsDir, "*.txt");
+        var rgList = new List<WeaponData>();
+        int iTotal = rgFiles.Length;
+        int iSuccess = 0, iFailed = 0, iSkipped = 0;
+
+        rgLog.Add($"脚本 -> CSV 导入");
+        rgLog.Add($"目录: {sScriptsDir}");
+        rgLog.Add($"共 {iTotal} 个文件");
+        rgLog.Add(new string('-', 50));
+
+        for (int i = 0; i < rgFiles.Length; i++)
+        {
+            string sPath = rgFiles[i];
+            string sName = Path.GetFileName(sPath);
+
+            try
+            {
+                string sContent = ReadScriptFile(sPath);
+
+                if (!IsStandardFirearm(sName, sContent))
+                {
+                    iSkipped++;
+                    rgLog.Add($"[{i + 1}/{iTotal}] 跳过(非枪械): {sName}");
+                    continue;
+                }
+
+                var wWeapon = new WeaponData { ScriptName = sName };
+                int iRead = 0;
+
+                foreach (var kvpSetter in mpFieldSetters)
+                {
+                    string? sVal = ExtractValue(sContent, kvpSetter.Key);
+                    if (sVal == null) continue;
+                    kvpSetter.Value(wWeapon, sVal);
+                    iRead++;
+                }
+
+                if (mpOldPrintNames.TryGetValue(sName, out var sPn))
+                    wWeapon.PrintName = sPn;
+                else
+                {
+                    var mPrintName = Regex.Match(sContent, @"""printname""\s+""([^""]*)""");
+                    if (mPrintName.Success) wWeapon.PrintName = mPrintName.Groups[1].Value;
+                }
+
+                wWeapon.ViewSlideRecoilUp = ParseRecoilBlock(sContent, "ViewSlideRecoil", "Up");
+                wWeapon.ViewSlideRecoilRight = ParseRecoilBlock(sContent, "ViewSlideRecoil", "Right");
+                wWeapon.ViewSlideRecoilIronsightUp = ParseRecoilBlock(sContent, "ViewSlideRecoilIronsight", "Up");
+                wWeapon.ViewSlideRecoilIronsightRight = ParseRecoilBlock(sContent, "ViewSlideRecoilIronsight", "Right");
+
+                ImportAltStatBlock(wWeapon, sContent, AltStatMode.Dov);
+                ImportAltStatBlock(wWeapon, sContent, AltStatMode.Zombie);
+
+                rgList.Add(wWeapon);
+                iSuccess++;
+                rgLog.Add($"[{i + 1}/{iTotal}] {sName} ({iRead} 字段)");
+            }
+            catch (Exception ex)
+            {
+                iFailed++;
+                rgLog.Add($"[{i + 1}/{iTotal}] 失败: {sName} - {ex.GetType().Name}: {ex.Message}");
+                LogService.Error(ex, $"ImportScriptsToCsv: {sName}");
+            }
+        }
+
+        rgLog.Add(new string('-', 50));
+        rgLog.Add($"解析完成: 成功 {iSuccess}, 失败 {iFailed}, 跳过 {iSkipped}");
+
+        if (iSuccess > 0 && File.Exists(sOutputCsvPath))
         {
             try
             {
-                var oldWeapons = CsvService.LoadWeapons(outputCsvPath);
-                var oldOrder = oldWeapons.Select(w => w.ScriptName).ToList();
-                if (oldOrder.Count > 0)
+                var rgOldWeapons = CsvService.LoadWeapons(sOutputCsvPath);
+                var rgOldOrder = rgOldWeapons.Select(w => w.ScriptName).ToList();
+                if (rgOldOrder.Count > 0)
                 {
-                    var dict = list.ToDictionary(w => w.ScriptName);
-                    var ordered = new List<WeaponData>();
-                    foreach (var sn in oldOrder)
+                    var mpDict = rgList.ToDictionary(w => w.ScriptName);
+                    var rgOrdered = new List<WeaponData>();
+                    foreach (var sSn in rgOldOrder)
                     {
-                        if (dict.TryGetValue(sn, out var w))
+                        if (mpDict.TryGetValue(sSn, out var wWeapon))
                         {
-                            ordered.Add(w);
-                            dict.Remove(sn);
+                            rgOrdered.Add(wWeapon);
+                            mpDict.Remove(sSn);
                         }
                     }
-                    ordered.AddRange(dict.Values);
-                    list = ordered;
+                    rgOrdered.AddRange(mpDict.Values);
+                    rgList = rgOrdered;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                LogService.Error(ex, "ImportScriptsToCsv: failed to restore old weapon order");
+            }
         }
 
-        CsvService.SaveWeapons(outputCsvPath, list);
-        log.Add($"保存完成: 共 {list.Count} 把武器写入 CSV");
-        return string.Join("\n", log);
+        try
+        {
+            CsvService.SaveWeapons(sOutputCsvPath, rgList);
+            rgLog.Add($"保存完成: 共 {rgList.Count} 把武器写入 CSV");
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, "ImportScriptsToCsv: CSV save failed");
+            rgLog.Add($"CSV保存失败: {ex.Message}");
+        }
+
+        string sResult = string.Join("\n", rgLog);
+        LogService.Info($"ImportScriptsToCsv done: {iSuccess} ok, {iFailed} fail, {iSkipped} skip, {rgList.Count} total");
+        return sResult;
     }
 
-    public static string? ReadAltStatBlockValue(string content, string key, AltStatMode mode)
+    public static string? ReadAltStatBlockValue(string sContent, string sKey, AltStatMode mode)
     {
-        string blockName = AltStatBlockNames[mode];
-        var blockMatch = Regex.Match(content, $@"{Regex.Escape(blockName)}\s*\{{([^}}]*(?:\{{[^}}]*\}}[^}}]*)*)\}}", RegexOptions.Singleline);
-        if (!blockMatch.Success) return null;
-        return ExtractValue(blockMatch.Groups[1].Value, key);
+        try
+        {
+            string sBlockName = mpAltStatBlockNames[mode];
+            var mBlock = Regex.Match(sContent, $@"{Regex.Escape(sBlockName)}\s*\{{([^}}]*(?:\{{[^}}]*\}}[^}}]*)*)\}}", RegexOptions.Singleline);
+            if (!mBlock.Success) return null;
+            return ExtractValue(mBlock.Groups[1].Value, sKey);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, $"WeaponScriptService.ReadAltStatBlockValue: key={sKey}, mode={mode}");
+            return null;
+        }
     }
 
-    public static string WriteAltStatBlockValue(string content, string key, string value, AltStatMode mode)
+    public static string WriteAltStatBlockValue(string sContent, string sKey, string sValue, AltStatMode mode)
     {
-        string blockName = AltStatBlockNames[mode];
-        var blockMatch = Regex.Match(content, $@"{Regex.Escape(blockName)}\s*\{{([^}}]*(?:\{{[^}}]*\}}[^}}]*)*)\}}", RegexOptions.Singleline);
-        if (!blockMatch.Success) return content;
-        string block = blockMatch.Groups[1].Value;
-        string newBlock = ReplaceKeyValue(block, key, value);
-        if (newBlock == block) return content;
-        return content.Replace(block, newBlock);
+        try
+        {
+        string sBlockName = mpAltStatBlockNames[mode];
+        var mBlock = Regex.Match(sContent, $@"{Regex.Escape(sBlockName)}\s*\{{([^}}]*(?:\{{[^}}]*\}}[^}}]*)*)\}}", RegexOptions.Singleline);
+        if (!mBlock.Success) return sContent;
+        string sFullBlock = mBlock.Value.Replace("\r\n", "\n").Replace('\r', '\n');
+        string sNewFullBlock = ApplyKeyToBlock(sFullBlock, sKey, sValue, null);
+        if (sNewFullBlock == sFullBlock) return sContent;
+        return sContent.Replace(sFullBlock, sNewFullBlock);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, $"WriteAltStatBlockValue: key={sKey}, mode={mode}");
+            return sContent;
+        }
     }
 
-    public static string WriteAltStatRecoilBlock(string content, string recoilBlock, string? up, string? right, AltStatMode mode)
+    public static string WriteAltStatRecoilBlock(string sContent, string sRecoilBlock, string? sUp, string? sRight, AltStatMode mode)
     {
-        string blockName = AltStatBlockNames[mode];
-        var altMatch = Regex.Match(content, $@"{Regex.Escape(blockName)}\s*\{{([^}}]*(?:\{{[^}}]*\}}[^}}]*)*)\}}", RegexOptions.Singleline);
-        if (!altMatch.Success) return content;
-        string altBlock = altMatch.Groups[1].Value;
-        string newAltBlock = ReplaceRecoilBlock(altBlock, recoilBlock, up, right);
-        if (newAltBlock == altBlock) return content;
-        return content.Replace(altBlock, newAltBlock);
+        try
+        {
+        string sBlockName = mpAltStatBlockNames[mode];
+        var mAlt = Regex.Match(sContent, $@"{Regex.Escape(sBlockName)}\s*\{{([^}}]*(?:\{{[^}}]*\}}[^}}]*)*)\}}", RegexOptions.Singleline);
+        if (!mAlt.Success) return sContent;
+        string sAltBlock = mAlt.Groups[1].Value;
+        string sNewAltBlock = ReplaceRecoilBlock(sAltBlock, sRecoilBlock, sUp, sRight);
+        if (sNewAltBlock == sAltBlock) return sContent;
+        return sContent.Replace(sAltBlock, sNewAltBlock);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, $"WriteAltStatRecoilBlock: recoilBlock={sRecoilBlock}, mode={mode}");
+            return sContent;
+        }
+    }
+
+    //如果所有备选值与顶层一致就注释掉整个备选块 如果有不同则激活
+    public static string ToggleAltStatBlockComment(string sContent, AltStatMode mode, bool bHasAnyDiff, string? sWeaponName = null)
+    {
+        try
+        {
+        string sBlockName = mpAltStatBlockNames[mode];
+        var rgLines = sContent.Replace("\r\n", "\n").Split('\n');
+        var rgResult = new List<string>();
+        int i = 0;
+        bool bChanged = false;
+
+        while (i < rgLines.Length)
+        {
+            string sLine = rgLines[i];
+            string sTrimmed = sLine.TrimStart();
+            string sIndent = sLine.Length - sTrimmed.Length > 0 ? sLine.Substring(0, sLine.Length - sTrimmed.Length) : "\t";
+
+            bool bIsBlockLine = sTrimmed == sBlockName || sTrimmed == $"//{sBlockName}";
+            if (bIsBlockLine)
+            {
+                int j = i + 1;
+                while (j < rgLines.Length && string.IsNullOrWhiteSpace(rgLines[j])) j++;
+                if (j < rgLines.Length)
+                {
+                    string sNextTrimmed = rgLines[j].TrimStart();
+                    string sBraceIndent = rgLines[j].Length - sNextTrimmed.Length > 0
+                        ? rgLines[j].Substring(0, rgLines[j].Length - sNextTrimmed.Length) : sIndent;
+                    bool bOpenCommented = sNextTrimmed == "//{" || sNextTrimmed.StartsWith("//{");
+                    bool bOpenActive = sNextTrimmed == "{";
+
+                    if (bOpenCommented || bOpenActive)
+                    {
+                        int k = j + 1;
+                        while (k < rgLines.Length)
+                        {
+                            string sKt = rgLines[k].TrimStart();
+                            if (sKt == "}" || sKt == "//}")
+                                break;
+                            k++;
+                        }
+
+                        if (bHasAnyDiff && bOpenCommented)
+                        {
+                            rgResult.Add($"{sIndent}{sBlockName}");
+                            rgResult.Add($"{sBraceIndent}{{");
+                            for (int m = j + 1; m < k; m++)
+                                rgResult.Add(rgLines[m]);
+                            rgResult.Add($"{sBraceIndent}}}");
+                            LogService.Debug($"ToggleAltStatBlockComment: [{sWeaponName}] {mode} activate");
+                            bChanged = true;
+                            i = k + 1;
+                            continue;
+                        }
+                        else if (!bHasAnyDiff && bOpenActive)
+                        {
+                            rgResult.Add($"{sIndent}//{sBlockName}");
+                            rgResult.Add($"{sBraceIndent}//{{");
+                            rgResult.Add($"{sBraceIndent}//}}");
+                            LogService.Debug($"ToggleAltStatBlockComment: [{sWeaponName}] {mode} comment out");
+                            bChanged = true;
+                            i = k + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            rgResult.Add(sLine);
+            i++;
+        }
+
+        return bChanged ? string.Join("\n", rgResult) : sContent;
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, $"ToggleAltStatBlockComment: mode={mode}");
+            return sContent;
+        }
+    }
+
+    private static string ApplyKeyToBlock(string sFullBlock, string sKey, string sValue, string? sWeaponName = null)
+    {
+        int iBracePos = sFullBlock.IndexOf('{');
+        int iClosePos = sFullBlock.LastIndexOf('}');
+        if (iBracePos < 0 || iClosePos <= iBracePos) return sFullBlock;
+
+        string sBeforeBrace = sFullBlock.Substring(0, iBracePos + 1);
+        string sBlockContent = sFullBlock.Substring(iBracePos + 1, iClosePos - iBracePos - 1);
+        int iAfterLineStart = sFullBlock.LastIndexOf('\n', iClosePos);
+        string sAfterBrace = iAfterLineStart >= 0
+            ? sFullBlock.Substring(iAfterLineStart)
+            : sFullBlock.Substring(iClosePos);
+
+        var rgLines = new List<string>();
+        string sKeyPattern = $"\"{Regex.Escape(sKey)}\"";
+        foreach (string sLine in sBlockContent.Split('\n'))
+        {
+            string sTrimmed = sLine.TrimStart();
+            if (sTrimmed.StartsWith(sKeyPattern))
+                continue;
+            if (!string.IsNullOrWhiteSpace(sLine))
+                rgLines.Add(sLine);
+        }
+
+        if (!string.IsNullOrEmpty(sValue))
+        {
+            int iLineStart = sFullBlock.LastIndexOf('\n', iBracePos);
+            string sBraceLine = iLineStart >= 0
+                ? sFullBlock.Substring(iLineStart + 1, iBracePos - iLineStart - 1)
+                : sFullBlock.Substring(0, iBracePos);
+            string sBraceIndent = sBraceLine.Length - sBraceLine.TrimStart().Length > 0
+                ? sBraceLine.Substring(0, sBraceLine.Length - sBraceLine.TrimStart().Length)
+                : "\t";
+            string sIndent = sBraceIndent + "\t";
+            rgLines.Insert(0, $"{sIndent}\"{sKey}\"\t\t\t\t\"{sValue}\"");
+        }
+
+        string sResult = sBeforeBrace + "\n" + string.Join("\n", rgLines) + sAfterBrace;
+        sResult = Regex.Replace(sResult, @"(\n\s*){3,}", "\n\n");
+        return sResult;
     }
 
     #endregion
     #region 脚本解析
 
-    private static bool IsStandardFirearm(string name, string content)
+    private static bool IsStandardFirearm(string sName, string sContent)
     {
-        if (name.Contains("_zombie", StringComparison.OrdinalIgnoreCase)) return false;
-        if (name.StartsWith("weapon_cubemap", StringComparison.OrdinalIgnoreCase)) return false;
-        var type = ExtractValue(content, "WeaponType");
-        if (!string.IsNullOrEmpty(type) && NonFirearmTypes.Contains(type)) return false;
-        if (ExtractValue(content, "ExplosionDamage") != null) return false;
-        if (ExtractValue(content, "DamageGeneric") == null) return false;
+        if (sName.Contains("_zombie", StringComparison.OrdinalIgnoreCase)) return false;
+        if (sName.StartsWith("weapon_cubemap", StringComparison.OrdinalIgnoreCase)) return false;
+        var sType = ExtractValue(sContent, "WeaponType");
+        if (!string.IsNullOrEmpty(sType) && hsNonFirearmTypes.Contains(sType)) return false;
+        if (ExtractValue(sContent, "ExplosionDamage") != null) return false;
+        if (ExtractValue(sContent, "DamageGeneric") == null) return false;
         return true;
     }
 
     //先尝试带引号的值 再尝试不带引号的裸值 只匹配行首非注释的键 防止把注释掉的kv误识别
-    private static string? ExtractValue(string content, string key)
+    private static string? ExtractValue(string sContent, string sKey)
     {
         //^[ \t]* 确保key在行首且前面没有// 防止匹配到注释块内被注释掉的键
-        var m = Regex.Match(content, $@"^[ \t]*""{Regex.Escape(key)}""\s+""([^""]*)""", RegexOptions.Multiline);
+        var m = Regex.Match(sContent, $@"^[ \t]*""{Regex.Escape(sKey)}""\s+""([^""]*)""", RegexOptions.Multiline);
         if (m.Success) return m.Groups[1].Value;
-        m = Regex.Match(content, $@"^[ \t]*""{Regex.Escape(key)}""\s+(\S+)", RegexOptions.Multiline);//回退匹配"abc" 123这种不带引号的裸值
+        m = Regex.Match(sContent, $@"^[ \t]*""{Regex.Escape(sKey)}""\s+(\S+)", RegexOptions.Multiline);//回退匹配"abc" 123这种不带引号的裸值
         if (m.Success)
         {
-            string v = m.Groups[1].Value;
-            if (v.StartsWith("\"") && v.EndsWith("\"")) v = v.Substring(1, v.Length - 2);
-            return v;
+            string sV = m.Groups[1].Value;
+            if (sV.StartsWith("\"") && sV.EndsWith("\"")) sV = sV.Substring(1, sV.Length - 2);
+            return sV;
         }
         return null;
     }
 
-    private static bool TryParseDouble(string v, out double r) =>
-        double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out r);
+    private static bool TryParseDouble(string sV, out double dR) =>
+        double.TryParse(sV, NumberStyles.Float, CultureInfo.InvariantCulture, out dR);
 
     //解析后座块 用Singleline跨越换行
-    internal static double? ParseRecoilBlock(string content, string block, string key)
+    internal static double? ParseRecoilBlock(string sContent, string sBlock, string sKey)
     {
-        var m = Regex.Match(content, $@"{Regex.Escape(block)}\s*\{{[^}}]*""{Regex.Escape(key)}""\s+""([^""]*)""", RegexOptions.Singleline);//匹配block名后紧跟的大括号内容 取指定key的双引号
-        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double r))
-            return r;
+        var m = Regex.Match(sContent, $@"{Regex.Escape(sBlock)}\s*\{{[^}}]*""{Regex.Escape(sKey)}""\s+""([^""]*)""", RegexOptions.Singleline);//匹配block名后紧跟的大括号内容 取指定key的双引号
+        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double dR))
+            return dR;
         return null;
     }
 
-    private static double? ParseRecoilBlockInAltStat(string altBlock, string blockName, string key)
+    private static double? ParseRecoilBlockInAltStat(string sAltBlock, string sBlockName, string sKey)
     {
-        int idx = altBlock.IndexOf(blockName, StringComparison.Ordinal);
-        if (idx < 0) return null;
-        int braceStart = altBlock.IndexOf('{', idx);
-        if (braceStart < 0) return null;
-        int depth = 1;
-        int i = braceStart + 1;
-        while (i < altBlock.Length && depth > 0)
+        int iIdx = sAltBlock.IndexOf(sBlockName, StringComparison.Ordinal);
+        if (iIdx < 0) return null;
+        int iBraceStart = sAltBlock.IndexOf('{', iIdx);
+        if (iBraceStart < 0) return null;
+        int iDepth = 1;
+        int i = iBraceStart + 1;
+        while (i < sAltBlock.Length && iDepth > 0)
         {
-            if (altBlock[i] == '{') depth++;
-            else if (altBlock[i] == '}') depth--;
+            if (sAltBlock[i] == '{') iDepth++;
+            else if (sAltBlock[i] == '}') iDepth--;
             i++;
         }
-        string blockContent = altBlock.Substring(braceStart + 1, i - braceStart - 2);
-        var m = Regex.Match(blockContent, $@"""{Regex.Escape(key)}""\s+""([^""]*)""");
-        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double r))
-            return r;
+        string sBlockContent = sAltBlock.Substring(iBraceStart + 1, i - iBraceStart - 2);
+        var m = Regex.Match(sBlockContent, $@"""{Regex.Escape(sKey)}""\s+""([^""]*)""");
+        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double dR))
+            return dR;
         return null;
     }
 
-    private static void ImportAltStatBlock(WeaponData w, string content, AltStatMode mode)
+    private static void ImportAltStatBlock(WeaponData w, string sContent, AltStatMode mode)
     {
-        string blockName = AltStatBlockNames[mode];
-        int dovIdx = content.IndexOf(blockName, StringComparison.Ordinal);
-        if (dovIdx < 0) return;
-        int braceStart = content.IndexOf('{', dovIdx);
-        if (braceStart < 0) return;
-        int depth = 1;
-        int i = braceStart + 1;
-        while (i < content.Length && depth > 0)
+        try
         {
-            if (content[i] == '{') depth++;
-            else if (content[i] == '}') depth--;
-            i++;
-        }
-        string block = content.Substring(braceStart + 1, i - braceStart - 2);
+            string sBlockName = mpAltStatBlockNames[mode];
+            int iBlockIdx = sContent.IndexOf(sBlockName, StringComparison.Ordinal);
+            if (iBlockIdx < 0) return;
+            int iBraceStart = sContent.IndexOf('{', iBlockIdx);
+            if (iBraceStart < 0) return;
+            int iDepth = 1;
+            int i = iBraceStart + 1;
+            while (i < sContent.Length && iDepth > 0)
+            {
+                if (sContent[i] == '{') iDepth++;
+                else if (sContent[i] == '}') iDepth--;
+                i++;
+            }
+            string sBlock = sContent.Substring(iBraceStart + 1, i - iBraceStart - 2);
 
-        if (mode == AltStatMode.Dov)
-        {
-            TrySetInt(block, "ExtraBulletChamber", out int? i1); w.DovExtraBulletChamber = i1;
-            TrySetInt(block, "FireRate", out int? i2); w.DovFireRate = i2;
-            TrySetDouble(block, "BulletSpreadDegrees", out double? d1); w.DovBulletSpread = d1;
-            TrySetDouble(block, "BulletSpreadDegreesIronsighted", out double? d2); w.DovBulletSpreadDegreesIronsighted = d2;
-            TrySetDouble(block, "BulletSpreadDegreesBipod", out double? d18); w.DovBulletSpreadDegreesBipod = d18;
-            TrySetDouble(block, "BulletSpreadDegreesBipodIronsighted", out double? d19); w.DovBulletSpreadDegreesBipodIronsighted = d19;
-            TrySetDouble(block, "rangemodifier", out double? d3); w.DovRangeModifier = d3;
-            TrySetDouble(block, "IronsightSpeedScale", out double? d4); w.DovIronsightSpeedScale = d4;
-            TrySetDouble(block, "CrouchSpreadMultiplier", out double? d5); w.DovCrouchSpreadMultiplier = d5;
-            TrySetDouble(block, "ProneSpreadMultiplier", out double? d6); w.DovProneSpreadMultiplier = d6;
-            TrySetDouble(block, "StandMoveSpreadMultiplier", out double? d7); w.DovStandMoveSpreadMultiplier = d7;
-            TrySetDouble(block, "SneakMoveSpreadMultiplier", out double? d8); w.DovSneakMoveSpreadMultiplier = d8;
-            TrySetDouble(block, "CrouchMoveSpreadMultiplier", out double? d9); w.DovCrouchMoveSpreadMultiplier = d9;
-            TrySetDouble(block, "JumpSpreadMultiplier", out double? d10); w.DovJumpSpreadMultiplier = d10;
-            TrySetDouble(block, "DamageHeadMultiplier", out double? d11); w.DovDamageHeadMultiplier = d11;
-            TrySetDouble(block, "DamageChestMultiplier", out double? d12); w.DovDamageChestMultiplier = d12;
-            TrySetDouble(block, "DamageStomachMultiplier", out double? d13); w.DovDamageStomachMultiplier = d13;
-            TrySetDouble(block, "DamageLegMultiplier", out double? d14); w.DovDamageLegMultiplier = d14;
-            TrySetDouble(block, "DamageArmMultiplier", out double? d15); w.DovDamageArmMultiplier = d15;
-            TrySetDouble(block, "DamageGeneric", out double? d16); w.DovDamageGeneric = d16;
-            TrySetDouble(block, "ShakeScale", out double? d20); w.DovShakeScale = d20;
-            TrySetDouble(block, "ShakeFreq", out double? d21); w.DovShakeFreq = d21;
-            TrySetDouble(block, "ShakeDuration", out double? d22); w.DovShakeDuration = d22;
-            TrySetInt(block, "CrosshairMinDistance", out int? i3); w.DovCrosshairMinDistance = i3;
-            TrySetInt(block, "CrosshairDeltaDistance", out int? i4); w.DovCrosshairDeltaDistance = i4;
-            TrySetDouble(block, "weight", out double? d17); w.DovWeight = d17;
-            TrySetInt(block, "ZMBuyPrice", out int? i5); w.DovZMBuyPrice = i5;
-            TrySetInt(block, "ZMWeight", out int? i6); w.DovZMWeight = i6;
-            TrySetDouble(block, "recoilpushbackvalue", out double? d23); w.DovRecoilPushbackValue = d23;
-            TrySetDouble(block, "ironsightwalkbobbingstrength", out double? d24); w.DovIronsightWalkBobbingStrength = d24;
-            TrySetDouble(block, "MetalPenetrationDepth", out double? d25); w.DovMetalPenetrationDepth = d25;
-            TrySetDouble(block, "GlassPenetrationDepth", out double? d26); w.DovGlassPenetrationDepth = d26;
-            TrySetDouble(block, "ConcretePenetrationDepth", out double? d27); w.DovConcretePenetrationDepth = d27;
-            TrySetDouble(block, "WoodPenetrationDepth", out double? d28); w.DovWoodPenetrationDepth = d28;
-            TrySetDouble(block, "OtherPenetrationDepth", out double? d29); w.DovOtherPenetrationDepth = d29;
-            TrySetDouble(block, "MetalDamageModifier", out double? d30); w.DovMetalDamageModifier = d30;
-            TrySetDouble(block, "GlassDamageModifier", out double? d31); w.DovGlassDamageModifier = d31;
-            TrySetDouble(block, "ConcreteDamageModifier", out double? d32); w.DovConcreteDamageModifier = d32;
-            TrySetDouble(block, "WoodDamageModifier", out double? d33); w.DovWoodDamageModifier = d33;
-            TrySetDouble(block, "OtherDamageModifier", out double? d34); w.DovOtherDamageModifier = d34;
-            TrySetInt(block, "NearwallDistance", out int? i7); w.DovNearwallDistance = i7;
-            w.DovFireModes = ExtractValue(block, "SupportedFireModes") ?? "";
-            w.DovClipSize = ExtractValue(block, "clip_size") ?? "";
-            w.DovViewSlideRecoilUp = ParseRecoilBlockInAltStat(block, "ViewSlideRecoil", "Up");
-            w.DovViewSlideRecoilRight = ParseRecoilBlockInAltStat(block, "ViewSlideRecoil", "Right");
-            w.DovViewSlideRecoilIronsightUp = ParseRecoilBlockInAltStat(block, "ViewSlideRecoilIronsight", "Up");
-            w.DovViewSlideRecoilIronsightRight = ParseRecoilBlockInAltStat(block, "ViewSlideRecoilIronsight", "Right");
-            TrySetInt(block, "SecondaryFireRate", out int? i8); w.DovSecondaryFireRate = i8;
-            TrySetInt(block, "IronSight", out int? i9); w.DovIronSight = i9;
+            if (mode == AltStatMode.Dov)
+            {
+                TrySetInt(sBlock, "ExtraBulletChamber", out int? n1); w.DovExtraBulletChamber = n1;
+                TrySetInt(sBlock, "FireRate", out int? n2); w.DovFireRate = n2;
+                TrySetDouble(sBlock, "BulletSpreadDegrees", out double? f1); w.DovBulletSpread = f1;
+                TrySetDouble(sBlock, "BulletSpreadDegreesIronsighted", out double? f2); w.DovBulletSpreadDegreesIronsighted = f2;
+                TrySetDouble(sBlock, "BulletSpreadDegreesBipod", out double? f18); w.DovBulletSpreadDegreesBipod = f18;
+                TrySetDouble(sBlock, "BulletSpreadDegreesBipodIronsighted", out double? f19); w.DovBulletSpreadDegreesBipodIronsighted = f19;
+                TrySetDouble(sBlock, "rangemodifier", out double? f3); w.DovRangeModifier = f3;
+                TrySetDouble(sBlock, "IronsightSpeedScale", out double? f4); w.DovIronsightSpeedScale = f4;
+                TrySetDouble(sBlock, "CrouchSpreadMultiplier", out double? f5); w.DovCrouchSpreadMultiplier = f5;
+                TrySetDouble(sBlock, "ProneSpreadMultiplier", out double? f6); w.DovProneSpreadMultiplier = f6;
+                TrySetDouble(sBlock, "StandMoveSpreadMultiplier", out double? f7); w.DovStandMoveSpreadMultiplier = f7;
+                TrySetDouble(sBlock, "SneakMoveSpreadMultiplier", out double? f8); w.DovSneakMoveSpreadMultiplier = f8;
+                TrySetDouble(sBlock, "CrouchMoveSpreadMultiplier", out double? f9); w.DovCrouchMoveSpreadMultiplier = f9;
+                TrySetDouble(sBlock, "JumpSpreadMultiplier", out double? f10); w.DovJumpSpreadMultiplier = f10;
+                TrySetDouble(sBlock, "DamageHeadMultiplier", out double? f11); w.DovDamageHeadMultiplier = f11;
+                TrySetDouble(sBlock, "DamageChestMultiplier", out double? f12); w.DovDamageChestMultiplier = f12;
+                TrySetDouble(sBlock, "DamageStomachMultiplier", out double? f13); w.DovDamageStomachMultiplier = f13;
+                TrySetDouble(sBlock, "DamageLegMultiplier", out double? f14); w.DovDamageLegMultiplier = f14;
+                TrySetDouble(sBlock, "DamageArmMultiplier", out double? f15); w.DovDamageArmMultiplier = f15;
+                TrySetDouble(sBlock, "DamageGeneric", out double? f16); w.DovDamageGeneric = f16;
+                TrySetDouble(sBlock, "ShakeScale", out double? f20); w.DovShakeScale = f20;
+                TrySetDouble(sBlock, "ShakeFreq", out double? f21); w.DovShakeFreq = f21;
+                TrySetDouble(sBlock, "ShakeDuration", out double? f22); w.DovShakeDuration = f22;
+                TrySetInt(sBlock, "CrosshairMinDistance", out int? n3); w.DovCrosshairMinDistance = n3;
+                TrySetInt(sBlock, "CrosshairDeltaDistance", out int? n4); w.DovCrosshairDeltaDistance = n4;
+                TrySetDouble(sBlock, "weight", out double? f17); w.DovWeight = f17;
+                TrySetInt(sBlock, "ZMBuyPrice", out int? n5); w.DovZMBuyPrice = n5;
+                TrySetInt(sBlock, "ZMWeight", out int? n6); w.DovZMWeight = n6;
+                TrySetDouble(sBlock, "recoilpushbackvalue", out double? f23); w.DovRecoilPushbackValue = f23;
+                TrySetDouble(sBlock, "ironsightwalkbobbingstrength", out double? f24); w.DovIronsightWalkBobbingStrength = f24;
+                TrySetDouble(sBlock, "MetalPenetrationDepth", out double? f25); w.DovMetalPenetrationDepth = f25;
+                TrySetDouble(sBlock, "GlassPenetrationDepth", out double? f26); w.DovGlassPenetrationDepth = f26;
+                TrySetDouble(sBlock, "ConcretePenetrationDepth", out double? f27); w.DovConcretePenetrationDepth = f27;
+                TrySetDouble(sBlock, "WoodPenetrationDepth", out double? f28); w.DovWoodPenetrationDepth = f28;
+                TrySetDouble(sBlock, "OtherPenetrationDepth", out double? f29); w.DovOtherPenetrationDepth = f29;
+                TrySetDouble(sBlock, "MetalDamageModifier", out double? f30); w.DovMetalDamageModifier = f30;
+                TrySetDouble(sBlock, "GlassDamageModifier", out double? f31); w.DovGlassDamageModifier = f31;
+                TrySetDouble(sBlock, "ConcreteDamageModifier", out double? f32); w.DovConcreteDamageModifier = f32;
+                TrySetDouble(sBlock, "WoodDamageModifier", out double? f33); w.DovWoodDamageModifier = f33;
+                TrySetDouble(sBlock, "OtherDamageModifier", out double? f34); w.DovOtherDamageModifier = f34;
+                TrySetInt(sBlock, "NearwallDistance", out int? n7); w.DovNearwallDistance = n7;
+                w.DovFireModes = ExtractValue(sBlock, "SupportedFireModes") ?? "";
+                w.DovClipSize = ExtractValue(sBlock, "clip_size") ?? "";
+                w.DovViewSlideRecoilUp = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoil", "Up");
+                w.DovViewSlideRecoilRight = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoil", "Right");
+                w.DovViewSlideRecoilIronsightUp = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoilIronsight", "Up");
+                w.DovViewSlideRecoilIronsightRight = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoilIronsight", "Right");
+                TrySetInt(sBlock, "SecondaryFireRate", out int? n8); w.DovSecondaryFireRate = n8;
+                TrySetInt(sBlock, "IronSight", out int? n9); w.DovIronSight = n9;
+                TrySetInt(sBlock, "default_clip", out int? nd0); w.DovDefaultClip = nd0;
+                TrySetInt(sBlock, "bullets_per_shot", out int? nd1); w.DovBulletsPerShot = nd1;
+            }
+            else
+            {
+                TrySetInt(sBlock, "ExtraBulletChamber", out int? n1); w.ZombieExtraBulletChamber = n1;
+                TrySetInt(sBlock, "FireRate", out int? n2); w.ZombieFireRate = n2;
+                TrySetDouble(sBlock, "BulletSpreadDegrees", out double? f1); w.ZombieBulletSpread = f1;
+                TrySetDouble(sBlock, "BulletSpreadDegreesIronsighted", out double? f2); w.ZombieBulletSpreadDegreesIronsighted = f2;
+                TrySetDouble(sBlock, "BulletSpreadDegreesBipod", out double? f18); w.ZombieBulletSpreadDegreesBipod = f18;
+                TrySetDouble(sBlock, "BulletSpreadDegreesBipodIronsighted", out double? f19); w.ZombieBulletSpreadDegreesBipodIronsighted = f19;
+                TrySetDouble(sBlock, "rangemodifier", out double? f3); w.ZombieRangeModifier = f3;
+                TrySetDouble(sBlock, "IronsightSpeedScale", out double? f4); w.ZombieIronsightSpeedScale = f4;
+                TrySetDouble(sBlock, "CrouchSpreadMultiplier", out double? f5); w.ZombieCrouchSpreadMultiplier = f5;
+                TrySetDouble(sBlock, "ProneSpreadMultiplier", out double? f6); w.ZombieProneSpreadMultiplier = f6;
+                TrySetDouble(sBlock, "StandMoveSpreadMultiplier", out double? f7); w.ZombieStandMoveSpreadMultiplier = f7;
+                TrySetDouble(sBlock, "SneakMoveSpreadMultiplier", out double? f8); w.ZombieSneakMoveSpreadMultiplier = f8;
+                TrySetDouble(sBlock, "CrouchMoveSpreadMultiplier", out double? f9); w.ZombieCrouchMoveSpreadMultiplier = f9;
+                TrySetDouble(sBlock, "JumpSpreadMultiplier", out double? f10); w.ZombieJumpSpreadMultiplier = f10;
+                TrySetDouble(sBlock, "DamageHeadMultiplier", out double? f11); w.ZombieDamageHeadMultiplier = f11;
+                TrySetDouble(sBlock, "DamageChestMultiplier", out double? f12); w.ZombieDamageChestMultiplier = f12;
+                TrySetDouble(sBlock, "DamageStomachMultiplier", out double? f13); w.ZombieDamageStomachMultiplier = f13;
+                TrySetDouble(sBlock, "DamageLegMultiplier", out double? f14); w.ZombieDamageLegMultiplier = f14;
+                TrySetDouble(sBlock, "DamageArmMultiplier", out double? f15); w.ZombieDamageArmMultiplier = f15;
+                TrySetDouble(sBlock, "DamageGeneric", out double? f16); w.ZombieDamageGeneric = f16;
+                TrySetDouble(sBlock, "ShakeScale", out double? f20); w.ZombieShakeScale = f20;
+                TrySetDouble(sBlock, "ShakeFreq", out double? f21); w.ZombieShakeFreq = f21;
+                TrySetDouble(sBlock, "ShakeDuration", out double? f22); w.ZombieShakeDuration = f22;
+                TrySetInt(sBlock, "CrosshairMinDistance", out int? n3); w.ZombieCrosshairMinDistance = n3;
+                TrySetInt(sBlock, "CrosshairDeltaDistance", out int? n4); w.ZombieCrosshairDeltaDistance = n4;
+                TrySetDouble(sBlock, "weight", out double? f17); w.ZombieWeight = f17;
+                TrySetInt(sBlock, "ZMBuyPrice", out int? _);
+                TrySetInt(sBlock, "ZMWeight", out int? _);
+                TrySetDouble(sBlock, "recoilpushbackvalue", out double? f23); w.ZombieRecoilPushbackValue = f23;
+                TrySetDouble(sBlock, "ironsightwalkbobbingstrength", out double? f24); w.ZombieIronsightWalkBobbingStrength = f24;
+                TrySetDouble(sBlock, "MetalPenetrationDepth", out double? f25); w.ZombieMetalPenetrationDepth = f25;
+                TrySetDouble(sBlock, "GlassPenetrationDepth", out double? f26); w.ZombieGlassPenetrationDepth = f26;
+                TrySetDouble(sBlock, "ConcretePenetrationDepth", out double? f27); w.ZombieConcretePenetrationDepth = f27;
+                TrySetDouble(sBlock, "WoodPenetrationDepth", out double? f28); w.ZombieWoodPenetrationDepth = f28;
+                TrySetDouble(sBlock, "OtherPenetrationDepth", out double? f29); w.ZombieOtherPenetrationDepth = f29;
+                TrySetDouble(sBlock, "MetalDamageModifier", out double? f30); w.ZombieMetalDamageModifier = f30;
+                TrySetDouble(sBlock, "GlassDamageModifier", out double? f31); w.ZombieGlassDamageModifier = f31;
+                TrySetDouble(sBlock, "ConcreteDamageModifier", out double? f32); w.ZombieConcreteDamageModifier = f32;
+                TrySetDouble(sBlock, "WoodDamageModifier", out double? f33); w.ZombieWoodDamageModifier = f33;
+                TrySetDouble(sBlock, "OtherDamageModifier", out double? f34); w.ZombieOtherDamageModifier = f34;
+                TrySetInt(sBlock, "NearwallDistance", out int? n7); w.ZombieNearwallDistance = n7;
+                w.ZombieFireModes = ExtractValue(sBlock, "SupportedFireModes") ?? "";
+                w.ZombieClipSize = ExtractValue(sBlock, "clip_size") ?? "";
+                w.ZombieViewSlideRecoilUp = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoil", "Up");
+                w.ZombieViewSlideRecoilRight = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoil", "Right");
+                w.ZombieViewSlideRecoilIronsightUp = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoilIronsight", "Up");
+                w.ZombieViewSlideRecoilIronsightRight = ParseRecoilBlockInAltStat(sBlock, "ViewSlideRecoilIronsight", "Right");
+                TrySetInt(sBlock, "SecondaryFireRate", out int? n8); w.ZombieSecondaryFireRate = n8;
+                TrySetInt(sBlock, "IronSight", out int? n9); w.ZombieIronSight = n9;
+                TrySetInt(sBlock, "default_clip", out int? nz0); w.ZombieDefaultClip = nz0;
+                TrySetInt(sBlock, "bullets_per_shot", out int? nz1); w.ZombieBulletsPerShot = nz1;
+            }
         }
-        else //Zombie
+        catch (Exception ex)
         {
-            TrySetInt(block, "ExtraBulletChamber", out int? i1); w.ZombieExtraBulletChamber = i1;
-            TrySetInt(block, "FireRate", out int? i2); w.ZombieFireRate = i2;
-            TrySetDouble(block, "BulletSpreadDegrees", out double? d1); w.ZombieBulletSpread = d1;
-            TrySetDouble(block, "BulletSpreadDegreesIronsighted", out double? d2); w.ZombieBulletSpreadDegreesIronsighted = d2;
-            TrySetDouble(block, "BulletSpreadDegreesBipod", out double? d18); w.ZombieBulletSpreadDegreesBipod = d18;
-            TrySetDouble(block, "BulletSpreadDegreesBipodIronsighted", out double? d19); w.ZombieBulletSpreadDegreesBipodIronsighted = d19;
-            TrySetDouble(block, "rangemodifier", out double? d3); w.ZombieRangeModifier = d3;
-            TrySetDouble(block, "IronsightSpeedScale", out double? d4); w.ZombieIronsightSpeedScale = d4;
-            TrySetDouble(block, "CrouchSpreadMultiplier", out double? d5); w.ZombieCrouchSpreadMultiplier = d5;
-            TrySetDouble(block, "ProneSpreadMultiplier", out double? d6); w.ZombieProneSpreadMultiplier = d6;
-            TrySetDouble(block, "StandMoveSpreadMultiplier", out double? d7); w.ZombieStandMoveSpreadMultiplier = d7;
-            TrySetDouble(block, "SneakMoveSpreadMultiplier", out double? d8); w.ZombieSneakMoveSpreadMultiplier = d8;
-            TrySetDouble(block, "CrouchMoveSpreadMultiplier", out double? d9); w.ZombieCrouchMoveSpreadMultiplier = d9;
-            TrySetDouble(block, "JumpSpreadMultiplier", out double? d10); w.ZombieJumpSpreadMultiplier = d10;
-            TrySetDouble(block, "DamageHeadMultiplier", out double? d11); w.ZombieDamageHeadMultiplier = d11;
-            TrySetDouble(block, "DamageChestMultiplier", out double? d12); w.ZombieDamageChestMultiplier = d12;
-            TrySetDouble(block, "DamageStomachMultiplier", out double? d13); w.ZombieDamageStomachMultiplier = d13;
-            TrySetDouble(block, "DamageLegMultiplier", out double? d14); w.ZombieDamageLegMultiplier = d14;
-            TrySetDouble(block, "DamageArmMultiplier", out double? d15); w.ZombieDamageArmMultiplier = d15;
-            TrySetDouble(block, "DamageGeneric", out double? d16); w.ZombieDamageGeneric = d16;
-            TrySetDouble(block, "ShakeScale", out double? d20); w.ZombieShakeScale = d20;
-            TrySetDouble(block, "ShakeFreq", out double? d21); w.ZombieShakeFreq = d21;
-            TrySetDouble(block, "ShakeDuration", out double? d22); w.ZombieShakeDuration = d22;
-            TrySetInt(block, "CrosshairMinDistance", out int? i3); w.ZombieCrosshairMinDistance = i3;
-            TrySetInt(block, "CrosshairDeltaDistance", out int? i4); w.ZombieCrosshairDeltaDistance = i4;
-            TrySetDouble(block, "weight", out double? d17); w.ZombieWeight = d17;
-            TrySetInt(block, "ZMBuyPrice", out int? i5); w.ZombieZMBuyPrice = i5;
-            TrySetInt(block, "ZMWeight", out int? i6); w.ZombieZMWeight = i6;
-            TrySetDouble(block, "recoilpushbackvalue", out double? d23); w.ZombieRecoilPushbackValue = d23;
-            TrySetDouble(block, "ironsightwalkbobbingstrength", out double? d24); w.ZombieIronsightWalkBobbingStrength = d24;
-            TrySetDouble(block, "MetalPenetrationDepth", out double? d25); w.ZombieMetalPenetrationDepth = d25;
-            TrySetDouble(block, "GlassPenetrationDepth", out double? d26); w.ZombieGlassPenetrationDepth = d26;
-            TrySetDouble(block, "ConcretePenetrationDepth", out double? d27); w.ZombieConcretePenetrationDepth = d27;
-            TrySetDouble(block, "WoodPenetrationDepth", out double? d28); w.ZombieWoodPenetrationDepth = d28;
-            TrySetDouble(block, "OtherPenetrationDepth", out double? d29); w.ZombieOtherPenetrationDepth = d29;
-            TrySetDouble(block, "MetalDamageModifier", out double? d30); w.ZombieMetalDamageModifier = d30;
-            TrySetDouble(block, "GlassDamageModifier", out double? d31); w.ZombieGlassDamageModifier = d31;
-            TrySetDouble(block, "ConcreteDamageModifier", out double? d32); w.ZombieConcreteDamageModifier = d32;
-            TrySetDouble(block, "WoodDamageModifier", out double? d33); w.ZombieWoodDamageModifier = d33;
-            TrySetDouble(block, "OtherDamageModifier", out double? d34); w.ZombieOtherDamageModifier = d34;
-            TrySetInt(block, "NearwallDistance", out int? i7); w.ZombieNearwallDistance = i7;
-            w.ZombieFireModes = ExtractValue(block, "SupportedFireModes") ?? "";
-            w.ZombieClipSize = ExtractValue(block, "clip_size") ?? "";
-            w.ZombieViewSlideRecoilUp = ParseRecoilBlockInAltStat(block, "ViewSlideRecoil", "Up");
-            w.ZombieViewSlideRecoilRight = ParseRecoilBlockInAltStat(block, "ViewSlideRecoil", "Right");
-            w.ZombieViewSlideRecoilIronsightUp = ParseRecoilBlockInAltStat(block, "ViewSlideRecoilIronsight", "Up");
-            w.ZombieViewSlideRecoilIronsightRight = ParseRecoilBlockInAltStat(block, "ViewSlideRecoilIronsight", "Right");
-            TrySetInt(block, "SecondaryFireRate", out int? i8); w.ZombieSecondaryFireRate = i8;
-            TrySetInt(block, "IronSight", out int? i9); w.ZombieIronSight = i9;
+            LogService.Error(ex, $"WeaponScriptService.ImportAltStatBlock: mode={mode}");
         }
     }
 
     #endregion
     #region 字段读写替换
 
-    //获取顶层或备选字段值 mode为null取顶层 Dov取dov_stats字段 Zombie取zombie_stats字段
-    private static string? GetFieldValue(WeaponData w, string h, AltStatMode? mode) => h switch
+    internal static string? GetFieldValue(WeaponData w, string h, AltStatMode? mode) => h switch
     {
         "SupportedFireModes" => AltS(w.FireModes, w.DovFireModes, w.ZombieFireModes, mode),
-        "default_clip" => w.DefaultClip?.ToString(),
+        "default_clip" => AltI(w.DefaultClip, w.DovDefaultClip, w.ZombieDefaultClip, mode),
         "ExtraBulletChamber" => AltI(w.ExtraBulletChamber, w.DovExtraBulletChamber, w.ZombieExtraBulletChamber, mode),
-        "bullets_per_shot" => w.BulletsPerShot?.ToString(),
+        "bullets_per_shot" => AltI(w.BulletsPerShot, w.DovBulletsPerShot, w.ZombieBulletsPerShot, mode),
         "FireRate" => AltI(w.FireRate, w.DovFireRate, w.ZombieFireRate, mode),
         "BulletSpreadDegrees" => AltF(w.BulletSpread, w.DovBulletSpread, w.ZombieBulletSpread, mode),
         "BulletSpreadDegreesIronsighted" => AltF(w.BulletSpreadDegreesIronsighted, w.DovBulletSpreadDegreesIronsighted, w.ZombieBulletSpreadDegreesIronsighted, mode),
@@ -612,8 +966,8 @@ public static class WeaponScriptService
         "CrosshairMinDistance" => AltI(w.CrosshairMinDistance, w.DovCrosshairMinDistance, w.ZombieCrosshairMinDistance, mode),
         "CrosshairDeltaDistance" => AltI(w.CrosshairDeltaDistance, w.DovCrosshairDeltaDistance, w.ZombieCrosshairDeltaDistance, mode),
         "weight" => AltF(w.Weight, w.DovWeight, w.ZombieWeight, mode),
-        "ZMBuyPrice" => AltI(w.ZMBuyPrice, w.DovZMBuyPrice, w.ZombieZMBuyPrice, mode),
-        "ZMWeight" => AltI(w.ZMWeight, w.DovZMWeight, w.ZombieZMWeight, mode),
+        "ZMBuyPrice" => AltI(w.ZMBuyPrice, w.DovZMBuyPrice, null, mode),
+        "ZMWeight" => AltI(w.ZMWeight, w.DovZMWeight, null, mode),
         "recoilpushbackvalue" => AltF(w.RecoilPushbackValue, w.DovRecoilPushbackValue, w.ZombieRecoilPushbackValue, mode),
         "ironsightwalkbobbingstrength" => AltF(w.IronsightWalkBobbingStrength, w.DovIronsightWalkBobbingStrength, w.ZombieIronsightWalkBobbingStrength, mode),
         "MetalPenetrationDepth" => AltF(w.MetalPenetrationDepth, w.DovMetalPenetrationDepth, w.ZombieMetalPenetrationDepth, mode),
@@ -631,106 +985,126 @@ public static class WeaponScriptService
         "ViewSlideRecoil.Right" => AltF(w.ViewSlideRecoilRight, w.DovViewSlideRecoilRight, w.ZombieViewSlideRecoilRight, mode),
         "ViewSlideRecoilIronsight.Up" => AltF(w.ViewSlideRecoilIronsightUp, w.DovViewSlideRecoilIronsightUp, w.ZombieViewSlideRecoilIronsightUp, mode),
         "ViewSlideRecoilIronsight.Right" => AltF(w.ViewSlideRecoilIronsightRight, w.DovViewSlideRecoilIronsightRight, w.ZombieViewSlideRecoilIronsightRight, mode),
-        "primary_ammo" => w.PrimaryAmmo,
+        "primary_ammo" => mode != null ? null : w.PrimaryAmmo,
         "clip_size" => AltS(w.ClipSize, w.DovClipSize, w.ZombieClipSize, mode),
         "SecondaryFireRate" => AltI(w.SecondaryFireRate, w.DovSecondaryFireRate, w.ZombieSecondaryFireRate, mode),
         "IronSight" => AltI(w.IronSight, w.DovIronSight, w.ZombieIronSight, mode),
         _ => null
     };
 
-    //从顶层/Dov/Zombie中按mode选值 string版本
-    private static string? AltS(string? top, string? dov, string? zombie, AltStatMode? mode) => mode switch
+    //string版本 从顶层/Dov/Zombie中按mode选值
+    private static string? AltS(string? sTop, string? sDov, string? sZombie, AltStatMode? mode) => mode switch
     {
-        null => top,
-        AltStatMode.Dov => string.IsNullOrEmpty(dov) ? null : dov,
-        AltStatMode.Zombie => string.IsNullOrEmpty(zombie) ? null : zombie,
+        null => sTop,
+        AltStatMode.Dov => string.IsNullOrEmpty(sDov) || string.Equals(sDov, sTop, StringComparison.OrdinalIgnoreCase) ? null : sDov,
+        AltStatMode.Zombie => string.IsNullOrEmpty(sZombie) || string.Equals(sZombie, sTop, StringComparison.OrdinalIgnoreCase) ? null : sZombie,
         _ => null
     };
 
-    //从顶层/Dov/Zombie中按mode选值 double版本
-    private static string? AltF(double? top, double? dov, double? zombie, AltStatMode? mode)
+    //double版本
+    private static string? AltF(double? fTop, double? fDov, double? fZombie, AltStatMode? mode)
     {
-        double? v = mode switch
+        double? fV = mode switch
         {
-            null => top,
-            AltStatMode.Dov => dov,
-            AltStatMode.Zombie => zombie,
+            null => fTop,
+            AltStatMode.Dov => fDov,
+            AltStatMode.Zombie => fZombie,
             _ => null
         };
-        return F(v);
+        double dTopVal = fTop ?? 0.0;
+        if (mode != null && fV.HasValue && Math.Abs(fV.Value - dTopVal) < 0.001) return null;
+        return F(fV);
     }
 
-    //从顶层/Dov/Zombie中按mode选值 int版本
-    private static string? AltI(int? top, int? dov, int? zombie, AltStatMode? mode)
+    //int版本
+    private static string? AltI(int? nTop, int? nDov, int? nZombie, AltStatMode? mode)
     {
-        int? v = mode switch
+        int? nV = mode switch
         {
-            null => top,
-            AltStatMode.Dov => dov,
-            AltStatMode.Zombie => zombie,
+            null => nTop,
+            AltStatMode.Dov => nDov,
+            AltStatMode.Zombie => nZombie,
             _ => null
         };
-        return v?.ToString();
+        int iTopVal = nTop ?? 0;
+        if (mode != null && nV.HasValue && nV.Value == iTopVal) return null;
+        return nV?.ToString();
     }
 
-    private static string? F(double? v) => v.HasValue ? v.Value.ToString("0.####", CultureInfo.InvariantCulture) : null;
+    private static string? F(double? fV) => fV.HasValue ? fV.Value.ToString("0.####", CultureInfo.InvariantCulture) : null;
 
-    private static void TrySetInt(string block, string key, out int? val)
+    private static void TrySetInt(string sBlock, string sKey, out int? nVal)
     {
-        val = null;
-        if (ExtractValue(block, key) is string v && int.TryParse(v, out int r))
-            val = r;
+        nVal = null;
+        if (ExtractValue(sBlock, sKey) is string sV && int.TryParse(sV, out int iR))
+            nVal = iR;
     }
 
-    private static void TrySetDouble(string block, string key, out double? val)
+    private static void TrySetDouble(string sBlock, string sKey, out double? fVal)
     {
-        val = null;
-        if (ExtractValue(block, key) is string v && TryParseDouble(v, out double r))
-            val = r;
+        fVal = null;
+        if (ExtractValue(sBlock, sKey) is string sV && TryParseDouble(sV, out double dR))
+            fVal = dR;
     }
 
     //替换脚本中的键值对 仅替换第一个未被注释的匹配 防止误伤嵌套块内的同名键
-    private static string ReplaceKeyValue(string c, string k, string v)
+    private static string ReplaceKeyValue(string sC, string sK, string sV)
     {
+        try
+        {
         //匹配"key" "value"格式的行 要求行首不是//(即非注释行) 捕获key及其前导空白 旧值和行尾注释
-        string p = $@"(^[ \t]*""{Regex.Escape(k)}""\s+)""[^""]*""(\s*(?://.*)?)";
-        var m = Regex.Match(c, p, RegexOptions.Multiline);
+        string sP = $@"(^[ \t]*""{Regex.Escape(sK)}""\s+)""[^""]*""(\s*(?://.*)?)";
+        var m = Regex.Match(sC, sP, RegexOptions.Multiline);
         if (m.Success)
         {
             //只替换第一个匹配 后面的同名键(如在嵌套块内)不受影响
-            return c.Remove(m.Index, m.Length)
-                    .Insert(m.Index, $@"{m.Groups[1].Value}""{v}""{m.Groups[2].Value}");
+            return sC.Remove(m.Index, m.Length)
+                    .Insert(m.Index, $@"{m.Groups[1].Value}""{sV}""{m.Groups[2].Value}");
         }
-        return c;
+        return sC;
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, $"ReplaceKeyValue: key={sK}");
+            return sC;
+        }
     }
 
-    private static string ReplaceRecoilBlock(string c, string block, string? up, string? right)
+    private static string ReplaceRecoilBlock(string sC, string sBlock, string? sUp, string? sRight)
     {
+        try
+        {
         //匹配block 限制在WeaponData顶层 使用RegexOptions来匹配大括号
         //通过 ^(?!\s*//) 确保块名不在注释行内 加.*平衡大括号嵌套
-        string p = $@"(^{Regex.Escape(block)}\s*\{{(?:[^{{}}]|(?<open>\{{)|(?<-open>\}}))*(?(open)(?!))\}})";
-        var m = Regex.Match(c, p, RegexOptions.Multiline | RegexOptions.Singleline);
-        if (!m.Success) return c;
-        string b = m.Value;
+        string sP = $@"(^{Regex.Escape(sBlock)}\s*\{{(?:[^{{}}]|(?<open>\{{)|(?<-open>\}}))*(?(open)(?!))\}})";
+        var m = Regex.Match(sC, sP, RegexOptions.Multiline | RegexOptions.Singleline);
+        if (!m.Success) return sC;
+        string sB = m.Value;
 
-        if (up != null)
+        if (sUp != null)
         {
-            string upPat = $@"(""Up""\s+)""[^""]*""";
-            var upMatch = Regex.Match(b, upPat, RegexOptions.Singleline);
-            if (upMatch.Success)
-                b = b.Remove(upMatch.Index, upMatch.Length)
-                     .Insert(upMatch.Index, $@"$1""{up}""".Replace("$1", upMatch.Groups[1].Value));
+            string sUpPat = $@"(""Up""\s+)""[^""]*""";
+            var mUp = Regex.Match(sB, sUpPat, RegexOptions.Singleline);
+            if (mUp.Success)
+                sB = sB.Remove(mUp.Index, mUp.Length)
+                     .Insert(mUp.Index, $@"$1""{sUp}""".Replace("$1", mUp.Groups[1].Value));
         }
-        if (right != null)
+        if (sRight != null)
         {
-            string rightPat = $@"(""Right""\s+)""[^""]*""";
-            var rightMatch = Regex.Match(b, rightPat, RegexOptions.Singleline);
-            if (rightMatch.Success)
-                b = b.Remove(rightMatch.Index, rightMatch.Length)
-                     .Insert(rightMatch.Index, $@"$1""{right}""".Replace("$1", rightMatch.Groups[1].Value));
+            string sRightPat = $@"(""Right""\s+)""[^""]*""";
+            var mRight = Regex.Match(sB, sRightPat, RegexOptions.Singleline);
+            if (mRight.Success)
+                sB = sB.Remove(mRight.Index, mRight.Length)
+                     .Insert(mRight.Index, $@"$1""{sRight}""".Replace("$1", mRight.Groups[1].Value));
         }
 
-        return c.Remove(m.Index, m.Length).Insert(m.Index, b);
+        return sC.Remove(m.Index, m.Length).Insert(m.Index, sB);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, $"ReplaceRecoilBlock: block={sBlock}");
+            return sC;
+        }
     }
     #endregion
 }
