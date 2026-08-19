@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.Windows.Forms;
 using WeaponDamageCalc.Models;
 using WeaponDamageCalc.Services;
@@ -23,12 +22,12 @@ public partial class Form1
     private Label lblHeadDmgR = null!, lblChestDmgR = null!, lblStomachDmgR = null!, lblLegDmgR = null!, lblArmDmgR = null!;
     private CheckBox chkVestR = null!;
 
-    private void InitRightPanel(List<WeaponData> rgWeapons)
+    private void InitRightPanel()
     {
         int iX = 825;
         this.Controls.Add(new Label { Text = "WeaponR", Location = new Point(iX + 190, 8), Size = new Size(70, 20) });
         cmbWeaponsR = new ComboBox { Location = new Point(iX + 5, 6), Size = new Size(180, 23), AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems, DisplayMember = "PrintName" };
-        cmbWeaponsR.SelectedIndexChanged += WeaponSelectedR;
+        cmbWeaponsR.SelectedIndexChanged += (s, ev) => WeaponSelected(false, s, ev);
         this.Controls.Add(cmbWeaponsR);
         var btnOpenScriptR = new Button { Text = "EditInFile", Location = new Point(iX + 260, 6), Size = new Size(75, 26) };
         btnOpenScriptR.Click += (s, e) => OpenScriptForCurrent(false);

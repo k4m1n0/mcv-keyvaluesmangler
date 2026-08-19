@@ -19,13 +19,7 @@ public partial class Form1
             if (bShowingAltStats && amCurrentAltStat == amMode)
             {
                 LogService.Info($"ToggleAltStats: exiting {amMode} mode");
-                if ((wCurrentLeft != null && HasUnsavedChanges(true, bCheckBothSides: true))
-                    || (wCurrentRight != null && HasUnsavedChanges(false, bCheckBothSides: true)))
-                {
-                    var drResult = MessageBox.Show("Unsaved alt stat changes will be lost. Discard?",
-                        "Unsaved Changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                    if (drResult != DialogResult.Yes) return;
-                }
+                if (!ConfirmDiscardUnsaved("Unsaved alt stat changes will be lost. Discard?")) return;
                 bShowingAltStats = false;
                 bUpdatingControls = true;
                 if (wCurrentLeft != null) { LoadWeaponToControls(wCurrentLeft, true); }
@@ -39,13 +33,7 @@ public partial class Form1
             else
             {
                 LogService.Info($"ToggleAltStats: entering {amMode} mode");
-                if ((wCurrentLeft != null && HasUnsavedChanges(true, bCheckBothSides: true))
-                    || (wCurrentRight != null && HasUnsavedChanges(false, bCheckBothSides: true)))
-                {
-                    var drResult = MessageBox.Show("Unsaved changes will be lost. Switch stats mode?",
-                        "Unsaved Changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                    if (drResult != DialogResult.Yes) return;
-                }
+                if (!ConfirmDiscardUnsaved("Unsaved changes will be lost. Switch stats mode?")) return;
                 PushUndo();
                 bShowingAltStats = true; amCurrentAltStat = amMode;
                 HighlightAltStatButton(amMode);
@@ -63,6 +51,18 @@ public partial class Form1
         {
             LogService.Error(ex, $"ToggleAltStats: mode={amMode}");
         }
+    }
+
+    bool ConfirmDiscardUnsaved(string sMessage)
+    {
+        if ((wCurrentLeft != null && HasUnsavedChanges(true, bCheckBothSides: true))
+            || (wCurrentRight != null && HasUnsavedChanges(false, bCheckBothSides: true)))
+        {
+            var drResult = MessageBox.Show(sMessage,
+                "Unsaved Changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            return drResult == DialogResult.Yes;
+        }
+        return true;
     }
 
     //高亮当前模式的按钮 另一个恢复默认
@@ -201,10 +201,7 @@ public partial class Form1
         var wWeapon = bIsLeft ? wCurrentLeft : wCurrentRight;
         if (wWeapon == null) return;
         LogService.Debug($"LoadAltStatsToControls: isLeft={bIsLeft}, mode={amMode}, weapon={wWeapon.ScriptName}");
-        var wTemp = wWeapon.ShallowClone();
-        wTemp.ScriptName = string.Empty;
-        wTemp.PrintName = string.Empty;
-        wTemp.PrimaryAmmo = string.Empty;
+        var wTemp = CloneWeaponData(wWeapon);
 
         bool bIsDov = amMode == WeaponScriptService.AltStatMode.Dov;
 
@@ -442,7 +439,8 @@ public partial class Form1
             wWeapon.DovMetalDamageModifier = wWeapon.MetalDamageModifier; wWeapon.DovGlassDamageModifier = wWeapon.GlassDamageModifier;
             wWeapon.DovConcreteDamageModifier = wWeapon.ConcreteDamageModifier; wWeapon.DovWoodDamageModifier = wWeapon.WoodDamageModifier;
             wWeapon.DovOtherDamageModifier = wWeapon.OtherDamageModifier; wWeapon.DovNearwallDistance = wWeapon.NearwallDistance;
-            wWeapon.DovSecondaryFireRate = wWeapon.SecondaryFireRate; wWeapon.DovIronSight = wWeapon.IronSight;
+            wWeapon.DovSecondaryFireRate = (int)GetNud(bIsLeft, nudSecondaryFireRateL, nudSecondaryFireRateR).Value;
+            wWeapon.DovIronSight = (int)GetNud(bIsLeft, nudIronSightL, nudIronSightR).Value;
         }
         else
         {
@@ -484,7 +482,8 @@ public partial class Form1
             wWeapon.ZombieMetalDamageModifier = wWeapon.MetalDamageModifier; wWeapon.ZombieGlassDamageModifier = wWeapon.GlassDamageModifier;
             wWeapon.ZombieConcreteDamageModifier = wWeapon.ConcreteDamageModifier; wWeapon.ZombieWoodDamageModifier = wWeapon.WoodDamageModifier;
             wWeapon.ZombieOtherDamageModifier = wWeapon.OtherDamageModifier; wWeapon.ZombieNearwallDistance = wWeapon.NearwallDistance;
-            wWeapon.ZombieSecondaryFireRate = wWeapon.SecondaryFireRate; wWeapon.ZombieIronSight = wWeapon.IronSight;
+            wWeapon.ZombieSecondaryFireRate = (int)GetNud(bIsLeft, nudSecondaryFireRateL, nudSecondaryFireRateR).Value;
+            wWeapon.ZombieIronSight = (int)GetNud(bIsLeft, nudIronSightL, nudIronSightR).Value;
         }
         }
         catch (Exception ex)

@@ -9,10 +9,11 @@ public static class LogService
 {
     public enum Level { Debug, Info, Warn, Error, Fatal }
 
+    private static bool bEnabled = true;//global kill switch for all logging (fatal bypasses)
 #if DEBUG
-    private static bool bEnabled = true;
+    private static bool bTraceDebugInfo = false;//!!!MASSIVE PERFORMANCE OVERHEAD - DISABLED BY DEFAULT!!!
 #else
-    private static bool bEnabled = false;//手动开关
+    private static bool bTraceDebugInfo = false;
 #endif
 
     private static Level lvlMin = Level.Debug;
@@ -43,8 +44,8 @@ public static class LogService
     private static string sLogPath =>
         sPath ??= Path.Combine(AppContext.BaseDirectory, "mangler.log");
 
-    public static void Debug(string sMsg) => Write("DEBUG", Level.Debug, sMsg, null);
-    public static void Info(string sMsg)  => Write("INFO", Level.Info, sMsg, null);
+    public static void Debug(string sMsg) => Write("DEBUG", Level.Debug, sMsg, bTraceDebugInfo ? new StackTrace(1, true) : null);
+    public static void Info(string sMsg) => Write("INFO", Level.Info, sMsg, bTraceDebugInfo ? new StackTrace(1, true) : null);
     public static void Warn(string sMsg)  => Write("WARN", Level.Warn, sMsg, new StackTrace(1, true));
     public static void Error(string sMsg) => Write("ERROR", Level.Error, sMsg, new StackTrace(1, true));
     public static void Error(Exception ex, string sCtx = "")
@@ -63,6 +64,16 @@ public static class LogService
     {
         lock (mpDebounce)
         {
+            if (mpDebounce.Count > 256)
+            {
+                var dtNow = DateTime.Now;
+                var rgExpired = mpDebounce
+                    .Where(kvp => (dtNow - kvp.Value).TotalMilliseconds >= Math.Max(iCooldownMs, 1000))
+                    .Select(kvp => kvp.Key)
+                    .ToList();
+                foreach (var sExpired in rgExpired)
+                    mpDebounce.Remove(sExpired);
+            }
             if (mpDebounce.TryGetValue(sKey, out var dtLast) &&
                 (DateTime.Now - dtLast).TotalMilliseconds < iCooldownMs)
                 return;
@@ -73,16 +84,19 @@ public static class LogService
 
     private static void Write(string sLevelName, Level lvl, string sMsg, StackTrace? stTrace)
     {
-        if (!bEnabled) return;
+        //FATAL级别始终写入文件 无视所有开关
+        bool bIsFatal = lvl == Level.Fatal;
+        if (!bIsFatal && !bEnabled) return;
 
         //Debug.Write始终输出 不受MinLevel限制
         string sLine = FormatLine(sLevelName, sMsg, stTrace);
     #if DEBUG
-        System.Diagnostics.Debug.Write(sLine);
+        if (bIsFatal || bEnabled)
+            System.Diagnostics.Debug.Write(sLine);
     #endif
 
-        //文件写入受MinLevel控制
-        if (!bFileOutputEnabled || lvl < lvlMin) return;
+        //文件写入受MinLevel控制 但FATAL始终写入
+        if (!bIsFatal && (!bFileOutputEnabled || lvl < lvlMin)) return;
 
         try
         {
@@ -92,9 +106,17 @@ public static class LogService
                 {
                     var fi = new FileInfo(sLogPath);
                     if (fi.Exists && fi.Length > cbMaxFile)
-                        File.WriteAllText(sLogPath, sLine);
+                    {
+                        string sContent = File.ReadAllText(sLogPath);
+                        int iHalf = sContent.Length / 2;
+                        int iNewline = sContent.IndexOf('\n', iHalf);
+                        if (iNewline < 0) iNewline = iHalf;
+                        File.WriteAllText(sLogPath, sContent.Substring(iNewline + 1) + sLine);
+                    }
                     else
+                    {
                         File.AppendAllText(sLogPath, sLine);
+                    }
                 }
                 catch
                 {

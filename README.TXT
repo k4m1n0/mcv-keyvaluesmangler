@@ -7,8 +7,8 @@
 | ## \  ##|  ######|  ######   \  #/  |  ######| ##|  #####/|  ###### /######/
 |__/  \__/ \______/ \___  ##    \_/    \______/|__/ \_____/  \______/|______/
                     /## | ##
-                   |  ####/
-                    \____/
+                   |  #####/
+                    \_____/
      /##      /##                               /##
     | ###    /###                              | ##                    TM
     | ####  /####  /######  /#######   /###### | ##  /######   /######
@@ -30,7 +30,7 @@
                  \______/  \______/  \______/  \______/
 
 ==============================================================================
-  0. WHAT IS THIS
+  00. WHAT IS THIS
 ==============================================================================
 
   Keyvalues Mangler (TM) 5000 is a weapon data editor and wiki publishing
@@ -48,7 +48,7 @@
       (Win / GTK / Xfce / KDE)
 
 ==============================================================================
-  1. SYSTEM REQUIREMENTS
+  01. SYSTEM REQUIREMENTS
 ==============================================================================
 
   MINIMUM:
@@ -65,7 +65,7 @@
     - Internet connection for wiki stuff
 
 ==============================================================================
-  2. QUICK START
+  02. QUICK START
 ==============================================================================
 
   GUI MODE:
@@ -84,7 +84,7 @@
     keyvaluesmangler_x.x.x.x_win_amd64[-selfcontained].exe --help
 
 ==============================================================================
-  3. KEYBOARD SHORTCUTS
+  03. KEYBOARD SHORTCUTS
 ==============================================================================
 
   Ctrl+S            Save changes to weapons.csv (do this often)
@@ -98,7 +98,7 @@
   Ctrl+Arrows       Move focus by direction
 
 ==============================================================================
-  4. FILE REFERENCE
+  04. FILE REFERENCE
 ==============================================================================
 
   weapons.csv       Master weapon database
@@ -108,7 +108,7 @@
   wiki\             Wiki conversion cache directory
 
 ==============================================================================
-  5. WIKI INTEGRATION
+  05. WIKI INTEGRATION
 ==============================================================================
 
   The Wiki Stats Updater (press the Wiki button) provides three functions:
@@ -126,7 +126,7 @@
   Wiki credentials are stored in memory only and cleared on exit
 
 ==============================================================================
-  6. PARAMETERS USAGE
+  06. PARAMETERS USAGE
 ==============================================================================
 
   GUI MODE:
@@ -137,7 +137,8 @@
 
   --log-level <debug|info|warn|error>
     Minimum log level written to mangler.log
-    (default: GUI=debug, CLI=warn)
+    (default: warn for GUI, info for CLI;
+     debug when --log-level is passed without a value)
       DEBUG  Log everything including control value changes and hotkeys
       INFO   Log operations (save, export, import, wiki actions)
       WARN   Log warnings and errors only (missing files, failed ops)
@@ -158,7 +159,7 @@
   RETURN CODES: 0=OK  1=Usage  2=Login  3=Not Found  4=Unknown  5=Error
 
 ==============================================================================
-  7. LIMITATIONS
+  07. LIMITATIONS
 ==============================================================================
 
   - Self contained build is ~38 MiB and go blame Microsoft
@@ -168,7 +169,7 @@
   - Two copies from the same folder will not open, this is intentional
 
 ==============================================================================
-  8. BUILD FROM SOURCE
+  08. BUILD FROM SOURCE
 ==============================================================================
 
   It just needs a .NET 8.0 SDK
@@ -177,11 +178,15 @@
       dotnet publish -c Release -r win-x64 --no-self-contained -o ./publish
     or
       dotnet publish -c Release -r win-x64 --self-contained true -o ./publish
+   
+   IF YOU ARE CRAZY:
+      dotnet publish -c Release -r win-x64 --no-self-contained
+      -o ./publish -p:Packer=native
 
   Then grab the EXE from .\publish\ and do whatever you want with it
 
 ==============================================================================
-  9. DEBUG BUILD
+  09. DEBUG BUILD
 ==============================================================================
 
   Debug builds include integrated tests and print results to mangler.log
@@ -202,12 +207,17 @@
     - Pass magically because you really need this build right now
 
 ==============================================================================
-  A. LAMARR
+  0A. LAMARR
 ==============================================================================
 
-  Keyvalues Mangler bundles its dependencies through a self extracting
-  compressor called Lamarr to stay under a 360 KiB budget. It decompresses
-  the payload into memory at startup, loads it as an assembly and runs it
+  Keyvalues Mangler bundles its dependencies through an IL self extracting
+  compression stub called Lamarr to stay under a 360 KiB budget. It decompresses
+  the payload into memory at startup, loads it as an assembly, and runs it
+
+  Lamarr runs a decompressor inside a virtual machine, and the program that is 
+  decompressed by the decompressor that runs inside the virtual machine is
+  a program that will run inside the same virtual machine that the decompressor
+  is running in. This sounds like a joke. It is not
 
   No temp files. No console window flash. HELL YEAH
 
@@ -232,14 +242,48 @@
 
   CREDITS
     The underlying LZMAT compression algorithm was designed by
-    Vitaly Evseenko. The Lamarr source (Lamarr/, LamarrPacker/)
-    is a clean room reimplementation - no third party code, no
-    dependencies beyond .NET 8.0, released under WTFPL too :)))
+    Vitaly Evseenko. The Lamarr encoder / decoder source is a clean
+    room reimplementation - no third party code, no dependencies
+    beyond .NET 8.0, released under WTFPL too :))) 
 
 ==============================================================================
-  B. CREDITS
+  0B. LAMARR NATIVE PACKER
 ==============================================================================
 
+  0A does its job with a managed stub. This one does it with ASSEMBLY,
+  because why not. Both are Lamarr - just two containers, one goal.
+  The Packer property picks which Lamarr you get (default: managed):
+
+    -p:Packer=managed      Lamarr IL stub + Lamarr compressed DLL  (~320 KiB)
+    -p:Packer=native       native asm stub + Lamarr compressed DLL (~240 KiB)
+    -p:Packer=none         plain .NET single file (no packing)     (~540 KiB)
+    -p:SelfContained=true  MS official self contained single file (~37.5 MiB)
+
+  HOW IT WORKS
+    The FDD single file is rebuilt into three PE sections: a position
+    independent asm loader (.stub) with no imports - it walks the PEB,
+    resolves kernel32/ntdll, Lamarr decompresses the apphost (.lamarr)
+    into memory, and jumps to its entry point; the main DLL rides along
+    as Lamarr compressed bytes in .lamapp. The bundle keeps only a tiny
+    uncompressed bootstrapper (LamarrBoot), because the FDD CORECLR
+    rejects any compressed bundle entry - so LamarrBoot decompresses
+    .lamapp and loads the real main DLL from memory
+
+    No temp files. No console flash. Under 256 KiB. HELL YEAH! (again)
+
+  EXTRA BUILD REQUIREMENTS
+    - MSVC x64 toolchain (ml64/link). Locator: Lamarr/Native/build_stub.ps1
+      (vswhere -> VCToolsInstallDir -> PATH). Without it, use Packer=managed
+      and pretend this section never existed
+
+  COULD I REUSE IT
+    To be honest it has not been properly tested yet. And if you are trying
+    to pack a native PE, use UPX or kkrunchy instead - those are way better
+    If you are packing a legacy .NET Framework app, go with mPress
+
+==============================================================================
+  0C. CREDITS
+==============================================================================
 
   Written for the MCV community by
         John "k0u74ku" Doe
