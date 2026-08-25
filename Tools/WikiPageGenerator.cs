@@ -45,6 +45,9 @@ public static class WikiPageGenerator
         LogService.Info($"GenerateAll: {rgFiles.Length} weapon scripts found, {hsExistingTitles.Count} existing titles");
         int iSkipped = 0;
 
+        //构建一次反向索引 所有武器共享
+        var mpScriptToTitle = WikiService.BuildScriptToTitleIndex(mpTitleToScript);
+
         foreach (string sPath in rgFiles)
         {
             string sScriptName = Path.GetFileNameWithoutExtension(sPath);
@@ -54,8 +57,8 @@ public static class WikiPageGenerator
                 continue;
             }
             var gpPage = GenerateSingle(sPath, sScriptName, sResourceDir, mpTokens, mpLoadout,
-                sDefaultTemplate, sLmgTemplate, sPistolTemplate, sShortTemplate, mpTitleToScript);
-            if (gpPage != null && !hsExistingTitles.Contains(gpPage.Title))
+                sDefaultTemplate, sLmgTemplate, sPistolTemplate, sShortTemplate, mpScriptToTitle);
+            if (gpPage != null)
                 rgPages.Add(gpPage);
         }
 
@@ -67,8 +70,14 @@ public static class WikiPageGenerator
         string sResourceDir, Dictionary<string, string> mpTokens,
         Dictionary<string, LoadoutInfo> mpLoadout,
         string sDefaultTemplate, string sLmgTemplate, string sPistolTemplate, string sShortTemplate,
-        Dictionary<string, string>? mpTitleToScript = null)
+        Dictionary<string, string>? mpScriptToTitle = null)
     {
+        if (string.IsNullOrEmpty(sScriptName))
+        {
+            LogService.Warn("GenerateSingle: sScriptName is null or empty");
+            return null;
+        }
+
         string sContent = WeaponScriptService.ReadScriptFile(sScriptPath);
         var mpVals = WeaponScriptService.ParseWeaponDataPairs(sContent);
         if (mpVals.Count == 0)
@@ -82,10 +91,10 @@ public static class WikiPageGenerator
         //token查找>脚本名索引>跳过无翻译的武器
 
         string sTitle = LocalizationService.Lookup(mpTokens, sPrintName, "");
-        if (string.IsNullOrEmpty(sTitle) && mpTitleToScript != null)
+        if (string.IsNullOrEmpty(sTitle) && mpScriptToTitle != null)
         {
-            var kvpMatch = mpTitleToScript.FirstOrDefault(kvp => kvp.Value.Equals(sScriptName, StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrEmpty(kvpMatch.Key)) sTitle = kvpMatch.Key;
+            if (mpScriptToTitle.TryGetValue(sScriptName, out string? sWikiTitle) && !string.IsNullOrEmpty(sWikiTitle))
+                sTitle = sWikiTitle;
         }
         if (string.IsNullOrEmpty(sTitle))
         {
@@ -101,18 +110,18 @@ public static class WikiPageGenerator
         string sDetailTemplate = iTemplateIdx == 1 ? sLmgTemplate : iTemplateIdx == 2 ? sPistolTemplate : sDefaultTemplate;
 
         var gpPage = new GeneratedPage { ScriptName = sScriptName, Title = sTitle };
-        gpPage.Content = FillDetailTemplate(sDetailTemplate, sScriptName, sTitle, mpVals, liInfo, sAmmoDisplay, sOrigin, sWeaponType);
-        gpPage.ShortContent = FillShortTemplate(sShortTemplate, sScriptName, sTitle, mpVals, liInfo, sAmmoDisplay, sWeaponType);
+        gpPage.Content = FillDetailTemplate(sDetailTemplate, sScriptName, sTitle, mpVals, liInfo, sAmmoDisplay, sOrigin, sWeaponType, iTemplateIdx);
+        gpPage.ShortContent = FillShortTemplate(sShortTemplate, sScriptName, sTitle, mpVals, liInfo);
         return gpPage;
     }
 
     private static string FillDetailTemplate(string sTmpl, string sScriptName, string sTitle,
         Dictionary<string, string> mpVals, LoadoutInfo liInfo,
-        string sAmmo, string sOrigin, string sWeaponType)
+        string sAmmo, string sOrigin, string sWeaponType, int iTemplateIdx)
     {
         string sResult = sTmpl;
-        bool bIsLmg = sResult.Contains("[[Bipod]]");
-        bool bIsPistol = !sResult.Contains("[[Bayonet]]");
+        bool bIsLmg = iTemplateIdx == 1;
+        bool bIsPistol = iTemplateIdx == 2;
 
         double dDg = WeaponScriptService.GetDoubleVal(mpVals, "damagegeneric");
         string[] rgDmgKeys = { "damageheadmultiplier", "damagechestmultiplier", "damagestomachmultiplier", "damagelegmultiplier", "damagearmmultiplier" };
@@ -131,13 +140,14 @@ public static class WikiPageGenerator
         string sFireModes = mpVals.GetValueOrDefault("supportedfiremodes", "?");
         string sHasBayonet = mpVals.GetValueOrDefault("hasbayonet", "0") == "1" ? "YES" : "NO";
 
-        string sFactionText = liInfo.Factions.Count > 0 ? string.Join("/", liInfo.Factions) : "USVC";
+        var hsDisplayFactions = liInfo.MainFactions.Count > 0 ? liInfo.MainFactions : liInfo.Factions;
+        string sFactionText = hsDisplayFactions.Count > 0 ? string.Join("/", hsDisplayFactions) : "USVC";
         //替换阵营占位符[[USVC]]为实际阵营
         sResult = Regex.Replace(sResult, @"\[\[USVC\]\]", sFactionText);
-        if (liInfo.Factions.Count > 0)
+        if (hsDisplayFactions.Count > 0)
         {
-            if (!liInfo.Factions.Contains("US")) sResult = sResult.Replace("[[File:Flag_us_new.png|50px]]", "");
-            if (!liInfo.Factions.Contains("VC")) sResult = sResult.Replace("[[File:Flag_vc_new.png|50px]]", "");
+            if (!hsDisplayFactions.Contains("US")) sResult = sResult.Replace("[[File:Flag_us_new.png|50px]]", "");
+            if (!hsDisplayFactions.Contains("VC")) sResult = sResult.Replace("[[File:Flag_vc_new.png|50px]]", "");
         }
 
         sResult = sResult.Replace("[[File:.png|512px]]", $"[[File:{sTitle}.png|512px]]");
@@ -204,8 +214,7 @@ public static class WikiPageGenerator
     }
 
     private static string FillShortTemplate(string sTmpl, string sScriptName, string sTitle,
-        Dictionary<string, string> mpVals, LoadoutInfo liInfo,
-        string sAmmo, string sWeaponType)
+        Dictionary<string, string> mpVals, LoadoutInfo liInfo)
     {
         string sResult = sTmpl;
         double dDg = WeaponScriptService.GetDoubleVal(mpVals, "damagegeneric");
@@ -220,10 +229,10 @@ public static class WikiPageGenerator
         sResult = sResult.Replace("[[+1]] /  ", sClipDisplay);
         sResult = sResult.Replace("||  || ", $"|| {fmt(dDg * dCm)} || {fmt(dDg * dHm)} || ");
 
-        if (liInfo.Factions.Count > 0)
+        if (liInfo.MainFactions.Count > 0)
         {
-            if (!liInfo.Factions.Contains("US")) sResult = sResult.Replace("[[File:Flag_us_new.png|50px]]", "");
-            if (!liInfo.Factions.Contains("VC")) sResult = sResult.Replace("[[File:Flag_vc_new.png|50px]]", "");
+            if (!liInfo.MainFactions.Contains("US")) sResult = sResult.Replace("[[File:Flag_us_new.png|50px]]", "");
+            if (!liInfo.MainFactions.Contains("VC")) sResult = sResult.Replace("[[File:Flag_vc_new.png|50px]]", "");
         }
         return sResult;
     }
@@ -234,18 +243,19 @@ public static class WikiPageGenerator
     {
         if (liInfo.Sources.Contains("main"))
         {
-            if (liInfo.Classes.Count == 0) return "''[[WIP]]''";
+            var hsMainClasses = liInfo.MainClasses.Count > 0 ? liInfo.MainClasses : liInfo.Classes;
+            if (hsMainClasses.Count == 0) return "''[[WIP]]''";
 
-            int iMissingCount = rgAllMainClasses.Length - liInfo.Classes.Count;
+            int iMissingCount = rgAllMainClasses.Length - hsMainClasses.Count;
             if (iMissingCount <= 2 && iMissingCount > 0)
             {
-                var rgMissing = rgAllMainClasses.Where(sC => !liInfo.Classes.Contains(sC)).ToList();
-                return $"<b>Everyone Except {string.Join(" and ", rgMissing.Select(Capitalize))}<br>";
+                var rgMissing = rgAllMainClasses.Where(sC => !hsMainClasses.Contains(sC)).ToList();
+                return $"<b>Everyone Except {string.Join(" and ", rgMissing.Select(Capitalize))}</b><br>";
             }
 
             var sb = new StringBuilder();
             foreach (string sCls in LoadoutService.rgClassOrder)
-                if (liInfo.Classes.Contains(sCls) && LoadoutService.mpClassImage.TryGetValue(sCls, out var sImg))
+                if (hsMainClasses.Contains(sCls) && LoadoutService.mpClassImage.TryGetValue(sCls, out var sImg))
                     sb.Append($"[[File:{sImg}|50px]] <b>[[{Capitalize(sCls)}]]</b><br>");
             return sb.Length > 0 ? sb.ToString() : "''[[WIP]]''";
         }

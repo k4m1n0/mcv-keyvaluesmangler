@@ -11,8 +11,6 @@ public static class CsvMapperTests
 {
     public static void RunAll()
     {
-        CsvMapper.s_bSuppressMessageBox = true;
-
         int nPassed = 0, nFailed = 0;
         void Test(string sName, Action act)
         {
@@ -22,13 +20,13 @@ public static class CsvMapperTests
 
         #region 读写往返
 
-        Test("Round trip basic", () =>
+        Test("Basic round trip", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"DamageHeadMultiplier\",\"FireRate\",\"SupportedFireModes\"\n2.75,600,\"Auto+Semi\"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].DamageHeadMultiplier != 2.75) throw new Exception("DamageHeadMultiplier mismatch");
                 if (rgLoaded[0].FireRate != 600) throw new Exception("FireRate mismatch");
@@ -36,19 +34,19 @@ public static class CsvMapperTests
             finally { File.Delete(sPath); }
         });
 
-        Test("Blank lines and all comma lines skipped", () =>
+        Test("Blank and comma only rows skipped", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\"\n\n\n\"Auto\"\n,,,\n\"Semi\"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 2) throw new Exception($"Expected 2, got {rgLoaded.Count}");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("UTF-8 BOM handling", () =>
+        Test("UTF8 BOM stripped", () =>
         {
             string sPath = Path.GetTempFileName();
             try
@@ -56,7 +54,7 @@ public static class CsvMapperTests
                 var rgBytes = new List<byte> { 0xEF, 0xBB, 0xBF };
                 rgBytes.AddRange(Encoding.UTF8.GetBytes("\"SupportedFireModes\"\n\"bom_test\""));
                 File.WriteAllBytes(sPath, rgBytes.ToArray());
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireModes != "bom_test") throw new Exception("FireModes mismatch");
             }
@@ -66,65 +64,65 @@ public static class CsvMapperTests
         #endregion
         #region 字段容错
 
-        Test("Missing fields filled with defaults", () =>
+        Test("Missing fields default to null", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\",\"FireRate\"\n\"Auto\",600");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].DamageHeadMultiplier != null) throw new Exception("Expected null for missing field");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Extra fields ignored", () =>
+        Test("Extra columns ignored", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\",\"FireRate\"\n\"Auto\",600,\"extra\",123");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireRate != 600) throw new Exception("FireRate mismatch");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Non numeric int field defaults to null", () =>
+        Test("Non numeric int becomes null", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\",\"FireRate\"\n\"Auto\",\"not_a_number\"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireRate != null) throw new Exception($"Expected null, got {rgLoaded[0].FireRate}");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Duplicate column names: first wins", () =>
+        Test("Duplicate column: first wins", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"FireRate\",\"FireRate\"\n600,700");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireRate != 600) throw new Exception($"Expected 600 (first), got {rgLoaded[0].FireRate}");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Empty quoted fields", () =>
+        Test("Empty quoted string becomes null", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\",\"FireRate\"\n\"\",600");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireModes != null) throw new Exception($"Expected null for empty quoted field, got '{rgLoaded[0].FireModes}'");
                 if (rgLoaded[0].FireRate != 600) throw new Exception("FireRate mismatch");
@@ -132,13 +130,13 @@ public static class CsvMapperTests
             finally { File.Delete(sPath); }
         });
 
-        Test("Negative values", () =>
+        Test("Negative numbers parse", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"DamageHeadMultiplier\",\"SecondaryFireRate\"\n-0.25,-1");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (!(rgLoaded[0].DamageHeadMultiplier is double dVal) || Math.Abs(dVal - (-0.25)) > 0.001)
                     throw new Exception("Negative double mismatch");
@@ -147,33 +145,33 @@ public static class CsvMapperTests
             finally { File.Delete(sPath); }
         });
 
-        Test("Clip size format with slash", () =>
+        Test("Clip size with slash", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"clip_size\"\n\"30/90\"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].ClipSize != "30/90") throw new Exception($"Expected '30/90', got '{rgLoaded[0].ClipSize}'");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Field with trailing spaces inside quotes", () =>
+        Test("Trailing spaces trimmed", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\"\n\"Auto \"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireModes != "Auto") throw new Exception($"Expected 'Auto' after trim, got '{rgLoaded[0].FireModes}'");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Real row round trip: write then read matches original", () =>
+        Test("Write then read matches original", () =>
         {
             string sPath = Path.GetTempFileName();
             try
@@ -204,7 +202,7 @@ public static class CsvMapperTests
                 };
                 var rgOrig = new List<WeaponData> { wOrig };
                 CsvMapper.Write(sPath, rgOrig);
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 var wLoaded = rgLoaded[0];
                 if (wLoaded.ScriptName != wOrig.ScriptName) throw new Exception("ScriptName mismatch");
@@ -216,13 +214,13 @@ public static class CsvMapperTests
             finally { File.Delete(sPath); }
         });
 
-        Test("Mixed empty and non-empty fields in single row", () =>
+        Test("Mixed empty fields parse", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"ScriptName\",\"FireRate\",\"clip_size\",\"weight\"\n\"test_mixed\",,\"30/90\",");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].ScriptName != "test_mixed") throw new Exception("ScriptName mismatch");
                 if (rgLoaded[0].FireRate != null) throw new Exception($"Expected null FireRate, got {rgLoaded[0].FireRate}");
@@ -232,26 +230,26 @@ public static class CsvMapperTests
             finally { File.Delete(sPath); }
         });
 
-        Test("Column name with dot in header", () =>
+        Test("Dot in column name maps to subproperty", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"ViewSlideRecoil.Up\"\n1.8");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (Math.Abs((rgLoaded[0].ViewSlideRecoilUp ?? 0) - 1.8) > 0.001) throw new Exception("ViewSlideRecoilUp mismatch");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Row with more commas than header columns still parses", () =>
+        Test("Extra trailing commas tolerated", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"FireRate\",\"DamageHeadMultiplier\"\n600,2.75,3.0,4.0,5.0");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireRate != 600) throw new Exception("FireRate mismatch");
                 if (rgLoaded[0].DamageHeadMultiplier != 2.75) throw new Exception("DamageHeadMultiplier mismatch");
@@ -262,26 +260,26 @@ public static class CsvMapperTests
         #endregion
         #region 引号与转义
 
-        Test("Quoted field with comma", () =>
+        Test("Comma inside quotes", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\"\n\"Auto,Semi\"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireModes != "Auto,Semi") throw new Exception($"Expected 'Auto,Semi', got '{rgLoaded[0].FireModes}'");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Escaped double quote in field", () =>
+        Test("Escaped double quotes", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\"\n\"Auto\"\"Semi\"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireModes != "Auto\"Semi") throw new Exception($"Expected 'Auto\"Semi', got '{rgLoaded[0].FireModes}'");
             }
@@ -294,20 +292,20 @@ public static class CsvMapperTests
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\"\n\"Line1\nLine2\"");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireModes != "Line1\nLine2") throw new Exception($"Expected 'Line1\\nLine2', got '{rgLoaded[0].FireModes}'");
             }
             finally { File.Delete(sPath); }
         });
 
-        Test("Unclosed quote in row skipped", () =>
+        Test("Unclosed quote: row skipped", () =>
         {
             string sPath = Path.GetTempFileName();
             try
             {
                 File.WriteAllText(sPath, "\"SupportedFireModes\",\"FireRate\"\n\"bad_row,600\n\"good_row\",700");
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count != 1) throw new Exception($"Expected 1, got {rgLoaded.Count}");
                 if (rgLoaded[0].FireModes != "good_row") throw new Exception($"Expected 'good_row', got '{rgLoaded[0].FireModes}'");
                 if (rgLoaded[0].FireRate != 700) throw new Exception("FireRate mismatch");
@@ -315,7 +313,7 @@ public static class CsvMapperTests
             finally { File.Delete(sPath); }
         });
 
-        Test("Unclosed multiline quote exceeds limit: broken line discarded, swallowed lines recovered", () =>
+        Test("Unclosed multiline quote recovers after limit", () =>
         {
             string sPath = Path.GetTempFileName();
             try
@@ -323,14 +321,11 @@ public static class CsvMapperTests
                 var sb = new StringBuilder();
                 sb.AppendLine("\"SupportedFireModes\",\"FireRate\"");
                 sb.AppendLine("\"bad_start");
-                sb.AppendLine("swallowed_line_2");
-                sb.AppendLine("swallowed_line_3");
-                sb.AppendLine("swallowed_line_4");
-                sb.AppendLine("swallowed_line_5");
+                sb.AppendLine("swallowed_line_qwertyuiopasdfghjklzxcvbnm12345678_with_some_more_content_to_exceed_limit_blah_blah_blah");
                 sb.AppendLine("\"recovered_row\",800");
                 File.WriteAllText(sPath, sb.ToString());
 
-                var rgLoaded = CsvMapper.Read<WeaponData>(sPath);
+                var rgLoaded = CsvMapper.Read<WeaponData>(sPath, false);
                 if (rgLoaded.Count < 1) throw new Exception($"Expected at least 1 recovered row, got {rgLoaded.Count}");
                 if (rgLoaded[^1].FireModes != "recovered_row") throw new Exception($"Expected last row 'recovered_row', got '{rgLoaded[^1].FireModes}'");
                 if (rgLoaded[^1].FireRate != 800) throw new Exception("FireRate mismatch on recovered row");

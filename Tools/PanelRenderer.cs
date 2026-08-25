@@ -20,6 +20,10 @@ public class PanelRenderer
         double dHipL, double dAdsL, double dBipodHipL, double dBipodAdsL,
         double dHipR, double dAdsR, double dBipodHipR, double dBipodAdsR)
     {
+        //仅半自动绘图补偿精度+20% 圆半径缩小到83.3%
+        //DO NOT REMOVE UNTIL THE GAME SIDE IS NO LONGER HARDCODED
+        if (IsSemiOnly(wLeft)) { dHipL /= 1.2; dAdsL /= 1.2; dBipodHipL /= 1.2; dBipodAdsL /= 1.2; }
+        if (wRight != null && IsSemiOnly(wRight)) { dHipR /= 1.2; dAdsR /= 1.2; dBipodHipR /= 1.2; dBipodAdsR /= 1.2; }
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Color.Black);
         int iCx = pnlPanel.Width / 2, iCy = pnlPanel.Height / 2;
@@ -67,13 +71,40 @@ public class PanelRenderer
         double dHipUpR, double dHipRtR, double dAdsUpR, double dAdsRtR,
         float fMaxScale = 2.5f)
     {
+        //for game side unused up_max and right_max features
+        /*
+        if (HasAuto(wLeft))
+        {
+            double dShotsPerSecL = (wLeft?.FireRate ?? 600) / 60.0;
+            int iTransShotsL = Math.Max(1, (int)Math.Ceiling(dTransitionSecL * dShotsPerSecL));
+            int iRampL = Math.Min(30, iTransShotsL);
+            int iHoldL = 30 - iRampL;
+            double dUpStepL = (dAdsUpMaxL - dHipUpL) / iTransShotsL;
+            double dRtStepL = (dAdsRtMaxL - dHipRtL) / iTransShotsL;
+            dHipUpL = iRampL * dHipUpL + dUpStepL * iRampL * (iRampL - 1) / 2.0 + iHoldL * dAdsUpMaxL;
+            dHipRtL = iRampL * dHipRtL + dRtStepL * iRampL * (iRampL - 1) / 2.0 + iHoldL * dAdsRtMaxL;
+        }
+        if (wRight != null && HasAuto(wRight))
+        {
+            double dShotsPerSecR = (wRight?.FireRate ?? 600) / 60.0;
+            int iTransShotsR = Math.Max(1, (int)Math.Ceiling(dTransitionSecR * dShotsPerSecR));
+            int iRampR = Math.Min(30, iTransShotsR);
+            int iHoldR = 30 - iRampR;
+            double dUpStepR = (dAdsUpMaxR - dHipUpR) / iTransShotsR;
+            double dRtStepR = (dAdsRtMaxR - dHipRtR) / iTransShotsR;
+            dHipUpR = iRampR * dHipUpR + dUpStepR * iRampR * (iRampR - 1) / 2.0 + iHoldR * dAdsUpMaxR;
+            dHipRtR = iRampR * dHipRtR + dRtStepR * iRampR * (iRampR - 1) / 2.0 + iHoldR * dAdsRtMaxR;
+        }
+        */
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Color.Black);
         int iCx = pnlPanel.Width / 2;
         int iCy = pnlPanel.Height - 30;
         int iShots = 30;
-        float fS = Math.Min(fMaxScale, (float)((pnlPanel.Height - 40) / (Math.Max(dHipUpL, 0.01) * iShots)));
-        //scale钳制到maxScale 防止低后座时扇形过大 用hipUpL防除零
+        float fMaxUp = (float)Math.Max(Math.Max(dHipUpL, dAdsUpL),
+                        wRight != null ? Math.Max(dHipUpR, dAdsUpR) : 0.01);
+        float fS = Math.Min(fMaxScale, (float)((pnlPanel.Height - 40) / (Math.Max(fMaxUp, 0.01) * iShots)));
+        //scale钳制到maxScale 防止低后座时扇形过大 取两侧最大后座防溢出
 
         DrawSector(g, iCx, iCy, (float)dHipUpL, (float)dHipRtL, iShots, fS,
             Color.FromArgb(80, 255, 0, 0), Color.Red, "L Hip", "left");
@@ -92,11 +123,11 @@ public class PanelRenderer
     #endregion
     #region 绘图辅助
 
-    private void DrawCircle(Graphics g, int iCx, int iCy, float fRadius, Color color, DashStyle dsStyle)
+    private void DrawCircle(Graphics g, int iCx, int iCy, float fRadius, Color cColor, DashStyle dsStyle)
     {
         if (fRadius <= 0) return;
-        using var pen = new Pen(color, 1.2f) { DashStyle = dsStyle };
-        g.DrawEllipse(pen, iCx - fRadius, iCy - fRadius, fRadius * 2, fRadius * 2);
+        using var penCircle = new Pen(cColor, 1.2f) { DashStyle = dsStyle };
+        g.DrawEllipse(penCircle, iCx - fRadius, iCy - fRadius, fRadius * 2, fRadius * 2);
     }
 
     private void DrawLeftLegend(Graphics g, int iX, int iY, Color cHip, Color cBipod)
@@ -155,5 +186,26 @@ public class PanelRenderer
             : iCx + fTotalRight + 4;
         g.DrawString(sLabel, fntLabel, brLabel, fLabelX, iCy - fTotalUp - szfLabel.Height);
     }
+
+    private static bool IsSemiOnly(WeaponData? w)
+    {
+        if (w == null || string.IsNullOrEmpty(w.FireModes)) return false;
+        string sModes = w.FireModes.ToLowerInvariant();
+        bool bFireRateOk = (w.FireRate ?? 0) >= 200;
+        bool bSinglePellet = (w.BulletsPerShot ?? 1) <= 1;
+        return sModes.Contains("semi") && !sModes.Contains("auto") && !sModes.Contains("burst")
+            && bFireRateOk && bSinglePellet;
+    }
+
+    //ditto, for game side unused features
+    /*
+    private static bool HasAuto(WeaponData? w)
+    {
+        if (w == null || string.IsNullOrEmpty(w.FireModes)) return false;
+        string sModes = w.FireModes.ToLowerInvariant();
+        return sModes.Contains("auto")
+            || (sModes.Contains("fast") && sModes.Contains("slow"));
+    }
+    */
     #endregion
 }

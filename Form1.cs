@@ -20,6 +20,7 @@ public partial class Form1 : Form
     private static string? sLastWikiUser = null;
 
     private bool bUpdatingControls = false;
+    private bool bRestoringSelection = false;
     private bool bInitializing = true;
 
     private const double dSliderMin = 0.0;
@@ -29,6 +30,7 @@ public partial class Form1 : Form
 
     private string sLastScriptsDir = "";
     private bool bRefreshing = false;
+    private bool bSuppressUndo = false;
     private int iSaveLock = 0;
     private bool bIsTopmost = false;
     private bool bShowingAltStats = false;
@@ -94,10 +96,9 @@ public partial class Form1 : Form
             tmrUndo.Tick += (_, _) => { tmrUndo.Stop(); if (bUndoPending) { bUndoPending = false; PushUndo(); } };
 
             InitCenterPanels();
-            InitLeftPanel(rgWeapons);
-            InitRightPanel(rgWeapons);
+            InitLeftPanel();
+            InitRightPanel();
             InitC64Labels();
-            StartC64Anim();
             InitTopButtons();
             MarkPanelControls();
             if (SystemUsesDarkMode())
@@ -167,8 +168,8 @@ public partial class Form1 : Form
 
                 if (rgWeapons.Count > 0)
                 {
-                    cmbWeaponsL.SelectedIndexChanged -= WeaponSelectedL;
-                    cmbWeaponsR.SelectedIndexChanged -= WeaponSelectedR;
+                    cmbWeaponsL.SelectedIndexChanged -= (s, ev) => WeaponSelected(true, s, ev);
+                    cmbWeaponsR.SelectedIndexChanged -= (s, ev) => WeaponSelected(false, s, ev);
 
                     cmbWeaponsL.DataSource = null;
                     cmbWeaponsL.DataSource = new List<WeaponData>(rgWeapons);
@@ -180,8 +181,8 @@ public partial class Form1 : Form
                     cmbWeaponsR.DisplayMember = "PrintName";
                     cmbWeaponsR.SelectedIndex = 0;
 
-                    cmbWeaponsL.SelectedIndexChanged += WeaponSelectedL;
-                    cmbWeaponsR.SelectedIndexChanged += WeaponSelectedR;
+                    cmbWeaponsL.SelectedIndexChanged += (s, ev) => WeaponSelected(true, s, ev);
+                    cmbWeaponsR.SelectedIndexChanged += (s, ev) => WeaponSelected(false, s, ev);
 
                     bInitializing = false;
                     if (cmbWeaponsL.SelectedItem is WeaponData wL)
@@ -199,7 +200,7 @@ public partial class Form1 : Form
                     pnlSpread.Invalidate();
                     pnlRecoil.Invalidate();
 
-                    UpdateC64Labels(true);
+                    UpdateC64Labels();
                 }
                 bInitializing = false;
                 RegisterHotKey(this.Handle, iHotkeyId, MOD_CONTROL, VK_T);
@@ -250,9 +251,9 @@ public partial class Form1 : Form
         btnRefresh.Click += BtnRefresh_Click;
         this.Controls.Add(btnRefresh);
 
-        var btnCopy = new Button { Text = "L>R", Location = new Point(iCenterX + 22, 618), Size = new Size(48, 26) };
-        btnCopy.Click += CopyLeftToRight;
-        this.Controls.Add(btnCopy);
+        var btnCopyL = new Button { Text = "L>R", Location = new Point(iCenterX + 22, 618), Size = new Size(48, 26) };
+        btnCopyL.Click += CopyLeftToRight;
+        this.Controls.Add(btnCopyL);
 
         //glory to our coders all i dont need to write a hook myself but just call a cvar
         btnQuickExport = new Button { Text = "wpn_reload_script all", Location = new Point(iCenterX + 73, 618), Size = new Size(152, 26) };
@@ -290,12 +291,12 @@ public partial class Form1 : Form
         ttTooltip.SetToolTip(btnCsvToScripts, "Export CSV data to weapon script files");
         ttTooltip.SetToolTip(btnScriptsToCsv, "Import weapon script files to CSV");
         ttTooltip.SetToolTip(btnRefresh, "Reload weapon list from CSV (Ctrl+R)");
-        ttTooltip.SetToolTip(btnCopy, "Copy left panel values to right");
+        ttTooltip.SetToolTip(btnCopyL, "Copy visible values from left to right\nOnly the currently displayed values are copied");
         ttTooltip.SetToolTip(btnQuickExport, "Quick export: save CSV and export to scripts (Ctrl+Shift+S)\nRight-click to cancel");
         ttTooltip.SetToolTip(btnConvertToTemplate, "Convert old scripts to preset_file template format");
         ttTooltip.SetToolTip(btnToggleDov, "Toggle Day of Victory alternate stats");
         ttTooltip.SetToolTip(btnToggleZombie, "Toggle Zombie Mode alternate stats");
-        ttTooltip.SetToolTip(btnCopyR, "Copy right panel values to left");
+        ttTooltip.SetToolTip(btnCopyR, "Copy visible values from right to left\nOnly the currently displayed values are copied");
         ttTooltip.SetToolTip(btnWiki, "Open Wiki Stats Updater");
     }
 
@@ -316,7 +317,7 @@ public partial class Form1 : Form
         {
             tmrUndo?.Stop();
             bUndoPending = false;
-            PushUndo();
+            if (rgWeapons.Count > 0) PushUndo();
         }
         tmrSnapshotCheck?.Stop(); tmrSnapshotCheck?.Dispose(); tmrSnapshotCheck = null;
         bool bLeftDirty = wCurrentLeft != null && HasUnsavedChanges(true, bCheckBothSides: true);
@@ -464,34 +465,34 @@ public partial class Form1 : Form
     #endregion
     #region 复制
 
-    private void CopyLeftToRight(object? sender, EventArgs e)
-    {
-        if (wCurrentLeft != null && wCurrentRight != null)
-        {
-            LogService.Debug($"Copy L>R: {wCurrentLeft.ScriptName} -> {wCurrentRight.ScriptName}");
-            PushUndo();
-            var wTemp = new WeaponData();
-            SaveControlsToWeapon(wTemp, true);
-            LoadWeaponToControls(wTemp, false);
-            UpdateAllDamage();
-            pnlSpread.Invalidate();
-            pnlRecoil.Invalidate();
-        }
-    }
+    private void CopyLeftToRight(object? sender, EventArgs e) => CopyVisibleValues(true);
 
-    private void CopyRightToLeft(object? sender, EventArgs e)
+    private void CopyRightToLeft(object? sender, EventArgs e) => CopyVisibleValues(false);
+
+    private void CopyVisibleValues(bool bLeftToRight)
     {
-        if (wCurrentRight != null && wCurrentLeft != null)
+        var wSrc = bLeftToRight ? wCurrentLeft : wCurrentRight;
+        var wDst = bLeftToRight ? wCurrentRight : wCurrentLeft;
+        if (wSrc == null || wDst == null) return;
+
+        string sDir = bLeftToRight ? "L>R" : "R>L";
+        LogService.Debug($"Copy {sDir}: {wSrc.ScriptName} -> {wDst.ScriptName}");
+        PushUndo();
+
+        var wTemp = new WeaponData();
+        SaveControlsToWeapon(wTemp, bLeftToRight);
+        var wDstCurr = new WeaponData();
+        SaveControlsToWeapon(wDst, !bLeftToRight);
+        if (!VisibleValuesEqual(wTemp, wDst))
         {
-            LogService.Debug($"Copy R>L: {wCurrentRight.ScriptName} -> {wCurrentLeft.ScriptName}");
-            PushUndo();
-            var wTemp = new WeaponData();
-            SaveControlsToWeapon(wTemp, false);
-            LoadWeaponToControls(wTemp, true);
-            UpdateAllDamage();
-            pnlSpread.Invalidate();
-            pnlRecoil.Invalidate();
+            bUpdatingControls = true;
+            try { LoadWeaponToControls(wTemp, !bLeftToRight); }
+            finally { bUpdatingControls = false; }
+            SetC64Status("UNSAVED CHANGES.");
         }
+        UpdateAllDamage();
+        pnlSpread.Invalidate();
+        pnlRecoil.Invalidate();
     }
 
     #endregion
@@ -511,77 +512,77 @@ public partial class Form1 : Form
     {
         LogService.Debug($"SyncAltStatsToMatchTopLevel called for {wNew.ScriptName}");
         //double
-        SyncDoubleIfMatch(wOld.DamageGeneric, wNew.DamageGeneric, wNew.DovDamageGeneric, wNew.ZombieDamageGeneric,
+        SyncDoubleIfMatch(wOld.DamageGeneric, wNew.DovDamageGeneric, wNew.ZombieDamageGeneric,
             (w, fV) => w.DovDamageGeneric = fV, (w, fV) => w.ZombieDamageGeneric = fV, wNew);
-        SyncDoubleIfMatch(wOld.DamageHeadMultiplier, wNew.DamageHeadMultiplier, wNew.DovDamageHeadMultiplier, wNew.ZombieDamageHeadMultiplier,
+        SyncDoubleIfMatch(wOld.DamageHeadMultiplier, wNew.DovDamageHeadMultiplier, wNew.ZombieDamageHeadMultiplier,
             (w, fV) => w.DovDamageHeadMultiplier = fV, (w, fV) => w.ZombieDamageHeadMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.DamageChestMultiplier, wNew.DamageChestMultiplier, wNew.DovDamageChestMultiplier, wNew.ZombieDamageChestMultiplier,
+        SyncDoubleIfMatch(wOld.DamageChestMultiplier, wNew.DovDamageChestMultiplier, wNew.ZombieDamageChestMultiplier,
             (w, fV) => w.DovDamageChestMultiplier = fV, (w, fV) => w.ZombieDamageChestMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.DamageStomachMultiplier, wNew.DamageStomachMultiplier, wNew.DovDamageStomachMultiplier, wNew.ZombieDamageStomachMultiplier,
+        SyncDoubleIfMatch(wOld.DamageStomachMultiplier, wNew.DovDamageStomachMultiplier, wNew.ZombieDamageStomachMultiplier,
             (w, fV) => w.DovDamageStomachMultiplier = fV, (w, fV) => w.ZombieDamageStomachMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.DamageLegMultiplier, wNew.DamageLegMultiplier, wNew.DovDamageLegMultiplier, wNew.ZombieDamageLegMultiplier,
+        SyncDoubleIfMatch(wOld.DamageLegMultiplier, wNew.DovDamageLegMultiplier, wNew.ZombieDamageLegMultiplier,
             (w, fV) => w.DovDamageLegMultiplier = fV, (w, fV) => w.ZombieDamageLegMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.DamageArmMultiplier, wNew.DamageArmMultiplier, wNew.DovDamageArmMultiplier, wNew.ZombieDamageArmMultiplier,
+        SyncDoubleIfMatch(wOld.DamageArmMultiplier, wNew.DovDamageArmMultiplier, wNew.ZombieDamageArmMultiplier,
             (w, fV) => w.DovDamageArmMultiplier = fV, (w, fV) => w.ZombieDamageArmMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.BulletSpread, wNew.BulletSpread, wNew.DovBulletSpread, wNew.ZombieBulletSpread,
+        SyncDoubleIfMatch(wOld.BulletSpread, wNew.DovBulletSpread, wNew.ZombieBulletSpread,
             (w, fV) => w.DovBulletSpread = fV, (w, fV) => w.ZombieBulletSpread = fV, wNew);
-        SyncDoubleIfMatch(wOld.BulletSpreadDegreesIronsighted, wNew.BulletSpreadDegreesIronsighted, wNew.DovBulletSpreadDegreesIronsighted, wNew.ZombieBulletSpreadDegreesIronsighted,
+        SyncDoubleIfMatch(wOld.BulletSpreadDegreesIronsighted, wNew.DovBulletSpreadDegreesIronsighted, wNew.ZombieBulletSpreadDegreesIronsighted,
             (w, fV) => w.DovBulletSpreadDegreesIronsighted = fV, (w, fV) => w.ZombieBulletSpreadDegreesIronsighted = fV, wNew);
-        SyncDoubleIfMatch(wOld.BulletSpreadDegreesBipod, wNew.BulletSpreadDegreesBipod, wNew.DovBulletSpreadDegreesBipod, wNew.ZombieBulletSpreadDegreesBipod,
+        SyncDoubleIfMatch(wOld.BulletSpreadDegreesBipod, wNew.DovBulletSpreadDegreesBipod, wNew.ZombieBulletSpreadDegreesBipod,
             (w, fV) => w.DovBulletSpreadDegreesBipod = fV, (w, fV) => w.ZombieBulletSpreadDegreesBipod = fV, wNew);
-        SyncDoubleIfMatch(wOld.BulletSpreadDegreesBipodIronsighted, wNew.BulletSpreadDegreesBipodIronsighted, wNew.DovBulletSpreadDegreesBipodIronsighted, wNew.ZombieBulletSpreadDegreesBipodIronsighted,
+        SyncDoubleIfMatch(wOld.BulletSpreadDegreesBipodIronsighted, wNew.DovBulletSpreadDegreesBipodIronsighted, wNew.ZombieBulletSpreadDegreesBipodIronsighted,
             (w, fV) => w.DovBulletSpreadDegreesBipodIronsighted = fV, (w, fV) => w.ZombieBulletSpreadDegreesBipodIronsighted = fV, wNew);
-        SyncDoubleIfMatch(wOld.RangeModifier, wNew.RangeModifier, wNew.DovRangeModifier, wNew.ZombieRangeModifier,
+        SyncDoubleIfMatch(wOld.RangeModifier, wNew.DovRangeModifier, wNew.ZombieRangeModifier,
             (w, fV) => w.DovRangeModifier = fV, (w, fV) => w.ZombieRangeModifier = fV, wNew);
-        SyncDoubleIfMatch(wOld.IronsightSpeedScale, wNew.IronsightSpeedScale, wNew.DovIronsightSpeedScale, wNew.ZombieIronsightSpeedScale,
+        SyncDoubleIfMatch(wOld.IronsightSpeedScale, wNew.DovIronsightSpeedScale, wNew.ZombieIronsightSpeedScale,
             (w, fV) => w.DovIronsightSpeedScale = fV, (w, fV) => w.ZombieIronsightSpeedScale = fV, wNew);
-        SyncDoubleIfMatch(wOld.CrouchSpreadMultiplier, wNew.CrouchSpreadMultiplier, wNew.DovCrouchSpreadMultiplier, wNew.ZombieCrouchSpreadMultiplier,
+        SyncDoubleIfMatch(wOld.CrouchSpreadMultiplier, wNew.DovCrouchSpreadMultiplier, wNew.ZombieCrouchSpreadMultiplier,
             (w, fV) => w.DovCrouchSpreadMultiplier = fV, (w, fV) => w.ZombieCrouchSpreadMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.ProneSpreadMultiplier, wNew.ProneSpreadMultiplier, wNew.DovProneSpreadMultiplier, wNew.ZombieProneSpreadMultiplier,
+        SyncDoubleIfMatch(wOld.ProneSpreadMultiplier, wNew.DovProneSpreadMultiplier, wNew.ZombieProneSpreadMultiplier,
             (w, fV) => w.DovProneSpreadMultiplier = fV, (w, fV) => w.ZombieProneSpreadMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.StandMoveSpreadMultiplier, wNew.StandMoveSpreadMultiplier, wNew.DovStandMoveSpreadMultiplier, wNew.ZombieStandMoveSpreadMultiplier,
+        SyncDoubleIfMatch(wOld.StandMoveSpreadMultiplier, wNew.DovStandMoveSpreadMultiplier, wNew.ZombieStandMoveSpreadMultiplier,
             (w, fV) => w.DovStandMoveSpreadMultiplier = fV, (w, fV) => w.ZombieStandMoveSpreadMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.SneakMoveSpreadMultiplier, wNew.SneakMoveSpreadMultiplier, wNew.DovSneakMoveSpreadMultiplier, wNew.ZombieSneakMoveSpreadMultiplier,
+        SyncDoubleIfMatch(wOld.SneakMoveSpreadMultiplier, wNew.DovSneakMoveSpreadMultiplier, wNew.ZombieSneakMoveSpreadMultiplier,
             (w, fV) => w.DovSneakMoveSpreadMultiplier = fV, (w, fV) => w.ZombieSneakMoveSpreadMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.CrouchMoveSpreadMultiplier, wNew.CrouchMoveSpreadMultiplier, wNew.DovCrouchMoveSpreadMultiplier, wNew.ZombieCrouchMoveSpreadMultiplier,
+        SyncDoubleIfMatch(wOld.CrouchMoveSpreadMultiplier, wNew.DovCrouchMoveSpreadMultiplier, wNew.ZombieCrouchMoveSpreadMultiplier,
             (w, fV) => w.DovCrouchMoveSpreadMultiplier = fV, (w, fV) => w.ZombieCrouchMoveSpreadMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.JumpSpreadMultiplier, wNew.JumpSpreadMultiplier, wNew.DovJumpSpreadMultiplier, wNew.ZombieJumpSpreadMultiplier,
+        SyncDoubleIfMatch(wOld.JumpSpreadMultiplier, wNew.DovJumpSpreadMultiplier, wNew.ZombieJumpSpreadMultiplier,
             (w, fV) => w.DovJumpSpreadMultiplier = fV, (w, fV) => w.ZombieJumpSpreadMultiplier = fV, wNew);
-        SyncDoubleIfMatch(wOld.ViewSlideRecoilUp, wNew.ViewSlideRecoilUp, wNew.DovViewSlideRecoilUp, wNew.ZombieViewSlideRecoilUp,
+        SyncDoubleIfMatch(wOld.ViewSlideRecoilUp, wNew.DovViewSlideRecoilUp, wNew.ZombieViewSlideRecoilUp,
             (w, fV) => w.DovViewSlideRecoilUp = fV, (w, fV) => w.ZombieViewSlideRecoilUp = fV, wNew);
-        SyncDoubleIfMatch(wOld.ViewSlideRecoilRight, wNew.ViewSlideRecoilRight, wNew.DovViewSlideRecoilRight, wNew.ZombieViewSlideRecoilRight,
+        SyncDoubleIfMatch(wOld.ViewSlideRecoilRight, wNew.DovViewSlideRecoilRight, wNew.ZombieViewSlideRecoilRight,
             (w, fV) => w.DovViewSlideRecoilRight = fV, (w, fV) => w.ZombieViewSlideRecoilRight = fV, wNew);
-        SyncDoubleIfMatch(wOld.ViewSlideRecoilIronsightUp, wNew.ViewSlideRecoilIronsightUp, wNew.DovViewSlideRecoilIronsightUp, wNew.ZombieViewSlideRecoilIronsightUp,
+        SyncDoubleIfMatch(wOld.ViewSlideRecoilIronsightUp, wNew.DovViewSlideRecoilIronsightUp, wNew.ZombieViewSlideRecoilIronsightUp,
             (w, fV) => w.DovViewSlideRecoilIronsightUp = fV, (w, fV) => w.ZombieViewSlideRecoilIronsightUp = fV, wNew);
-        SyncDoubleIfMatch(wOld.ViewSlideRecoilIronsightRight, wNew.ViewSlideRecoilIronsightRight, wNew.DovViewSlideRecoilIronsightRight, wNew.ZombieViewSlideRecoilIronsightRight,
+        SyncDoubleIfMatch(wOld.ViewSlideRecoilIronsightRight, wNew.DovViewSlideRecoilIronsightRight, wNew.ZombieViewSlideRecoilIronsightRight,
             (w, fV) => w.DovViewSlideRecoilIronsightRight = fV, (w, fV) => w.ZombieViewSlideRecoilIronsightRight = fV, wNew);
-        SyncDoubleIfMatch(wOld.Weight, wNew.Weight, wNew.DovWeight, wNew.ZombieWeight,
+        SyncDoubleIfMatch(wOld.Weight, wNew.DovWeight, wNew.ZombieWeight,
             (w, fV) => w.DovWeight = fV, (w, fV) => w.ZombieWeight = fV, wNew);
         //int
-        SyncIntIfMatch(wOld.FireRate, wNew.FireRate, wNew.DovFireRate, wNew.ZombieFireRate,
+        SyncIntIfMatch(wOld.FireRate, wNew.DovFireRate, wNew.ZombieFireRate,
             (w, nV) => w.DovFireRate = nV, (w, nV) => w.ZombieFireRate = nV, wNew);
-        SyncIntIfMatch(wOld.ExtraBulletChamber, wNew.ExtraBulletChamber, wNew.DovExtraBulletChamber, wNew.ZombieExtraBulletChamber,
+        SyncIntIfMatch(wOld.ExtraBulletChamber, wNew.DovExtraBulletChamber, wNew.ZombieExtraBulletChamber,
             (w, nV) => w.DovExtraBulletChamber = nV, (w, nV) => w.ZombieExtraBulletChamber = nV, wNew);
-        SyncIntIfMatch(wOld.SecondaryFireRate, wNew.SecondaryFireRate, wNew.DovSecondaryFireRate, wNew.ZombieSecondaryFireRate,
+        SyncIntIfMatch(wOld.SecondaryFireRate, wNew.DovSecondaryFireRate, wNew.ZombieSecondaryFireRate,
             (w, nV) => w.DovSecondaryFireRate = nV, (w, nV) => w.ZombieSecondaryFireRate = nV, wNew);
-        SyncIntIfMatch(wOld.IronSight, wNew.IronSight, wNew.DovIronSight, wNew.ZombieIronSight,
+        SyncIntIfMatch(wOld.IronSight, wNew.DovIronSight, wNew.ZombieIronSight,
             (w, nV) => w.DovIronSight = nV, (w, nV) => w.ZombieIronSight = nV, wNew);
-        SyncIntIfMatch(wOld.DefaultClip, wNew.DefaultClip, wNew.DovDefaultClip, wNew.ZombieDefaultClip,
+        SyncIntIfMatch(wOld.DefaultClip, wNew.DovDefaultClip, wNew.ZombieDefaultClip,
             (w, nV) => w.DovDefaultClip = nV, (w, nV) => w.ZombieDefaultClip = nV, wNew);
-        SyncIntIfMatch(wOld.BulletsPerShot, wNew.BulletsPerShot, wNew.DovBulletsPerShot, wNew.ZombieBulletsPerShot,
+        SyncIntIfMatch(wOld.BulletsPerShot, wNew.DovBulletsPerShot, wNew.ZombieBulletsPerShot,
             (w, nV) => w.DovBulletsPerShot = nV, (w, nV) => w.ZombieBulletsPerShot = nV, wNew);
-        SyncIntIfMatch(wOld.ZMBuyPrice, wNew.ZMBuyPrice, wNew.DovZMBuyPrice, null,
+        SyncIntIfMatch(wOld.ZMBuyPrice, wNew.DovZMBuyPrice, null,
             (w, nV) => w.DovZMBuyPrice = nV, null, wNew);
-        SyncIntIfMatch(wOld.ZMWeight, wNew.ZMWeight, wNew.DovZMWeight, null,
+        SyncIntIfMatch(wOld.ZMWeight, wNew.DovZMWeight, null,
             (w, nV) => w.DovZMWeight = nV, null, wNew);
         //string
-        SyncStrIfMatch(wOld.ClipSize, wNew.ClipSize, wNew.DovClipSize, wNew.ZombieClipSize,
+        SyncStrIfMatch(wOld.ClipSize, wNew.DovClipSize, wNew.ZombieClipSize,
             (w, sV) => w.DovClipSize = sV ?? string.Empty, (w, sV) => w.ZombieClipSize = sV ?? string.Empty, wNew);
-        SyncStrIfMatch(wOld.FireModes, wNew.FireModes, wNew.DovFireModes, wNew.ZombieFireModes,
+        SyncStrIfMatch(wOld.FireModes, wNew.DovFireModes, wNew.ZombieFireModes,
             (w, sV) => w.DovFireModes = sV ?? string.Empty, (w, sV) => w.ZombieFireModes = sV ?? string.Empty, wNew);
     }
 
-    private static void SyncDoubleIfMatch(double? fOldVal, double? fNewVal,
+    private static void SyncDoubleIfMatch(double? fOldVal,
         double? fDov, double? fZombie,
         Action<WeaponData, double?> actSetDov, Action<WeaponData, double?> actSetZombie,
         WeaponData w)
@@ -598,7 +599,7 @@ public partial class Form1 : Form
         }
     }
 
-    private static void SyncIntIfMatch(int? nOldVal, int? nNewVal,
+    private static void SyncIntIfMatch(int? nOldVal,
         int? nDov, int? nZombie,
         Action<WeaponData, int?> actSetDov, Action<WeaponData, int?>? actSetZombie,
         WeaponData w)
@@ -615,7 +616,7 @@ public partial class Form1 : Form
         }
     }
 
-    private static void SyncStrIfMatch(string sOldVal, string sNewVal,
+    private static void SyncStrIfMatch(string sOldVal,
         string sDov, string sZombie,
         Action<WeaponData, string?> actSetDov, Action<WeaponData, string?> actSetZombie,
         WeaponData w)
@@ -882,16 +883,11 @@ public partial class Form1 : Form
         SetTitleBarDark();
     }
 
-    private async void FlashButton(Button btn)
-    {
-        Color cOld = btn.BackColor;
-        btn.BackColor = Color.FromArgb(80, 180, 80);
-        await Task.Delay(810);
-        btn.BackColor = cOld;
-    }
+    private void FlashButton(Button btn) => FlashControl(btn, Color.FromArgb(80, 180, 80), 810);
 
     private void PnlSpread_Paint(object? sender, PaintEventArgs e)
     {
+        if (wCurrentLeft == null && wCurrentRight == null) { e.Graphics.Clear(Color.Black); return; }
         bool bLeftAds = nudIronSightL.Value != 0;
         bool bRightAds = nudIronSightR.Value != 0;
         prSpreadRenderer.DrawSpread(e.Graphics, wCurrentLeft, wCurrentRight,
@@ -929,6 +925,7 @@ public partial class Form1 : Form
             this.MinimizeBox = false;
             this.MaximizeBox = false;
             this.TopMost = true;
+            this.ShowInTaskbar = true;
             var txt = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, Font = new Font("Consolas", 9), Text = sLogText.Replace("\n", "\r\n") };
             if (bDarkMode)
             {
