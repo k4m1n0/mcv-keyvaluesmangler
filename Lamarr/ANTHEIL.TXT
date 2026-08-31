@@ -1,0 +1,763 @@
+在.NET单文件分发之上做方法体加密、JIT层解密与条目混淆
+前置：.NET单文件 / PE格式 / JIT基础 / LZMA及其变体
+
+------------------------------------------------------------------------
+  〇  George Antheil与《机械芭蕾》
+------------------------------------------------------------------------
+
+  George Antheil（1900-1959）的《机械芭蕾》（Ballet Mécanique, 1923-25）
+  配器里有16台自动钢琴、飞机螺旋桨、电铃和警笛等。自动钢琴由打孔纸卷
+  （piano roll）驱动：纸带上的孔位决定击键时刻，乐谱被转录成孔位之后，演奏
+  完全交给机械。这跟把乐谱"编译"成机器指令是一回事。
+
+  纸卷上的孔位不是音乐，但机器读得懂。这篇文章里，磁盘上的密文也不是IL，
+  但JIT读得懂。程序在磁盘是密文，运行时在JIT层现场解密，条目体系里混入诱饵。
+  静态分析拿到的是噪音，动态分析要过的坎比黑箱反推多。
+
+
+------------------------------------------------------------------------
+  一  前置知识
+------------------------------------------------------------------------
+
+  四个概念：单文件怎么组织、PE怎么分节、JIT怎么编译方法、方法在磁盘长什么样。
+
+
+  1.1  单文件与bundle
+
+    dotnet publish -p:PublishSingleFile=true把主程序、依赖dll、
+    deps.json、runtimeconfig.json一起塞进一个exe。内部结构是"AppHost壳 +
+    一串条目"。文件末尾有一段bundle header，记录每个条目的名字、偏移、大小、
+    类型；入口靠40字节的marker（签名）从文件尾往前扫，marker是固定识别序列，
+    扫到它就找到header。文件尾可能被签名或追加数据，所以不能直接读末尾。条目
+    数据是明文的，谁都能拆出来——这是后面所有加密的出发点。bundle是apphost
+    层面的结构，在CLR加载主程序之前就解析好了。
+
+    另外，bundle header有版本差异：major 2（net5时代条目没压缩大小字段）；
+    major 6+（net6+，每条目带压缩大小和runtimeconfig哈希）。Antheil打包器
+    重建bundle头时一律强制major 2：net5的hostfxr只接受major<=2的输入，
+    解析按major决定是否读每条目的压缩大小字段。
+
+
+  1.2  PE与节区
+
+    可执行文件按节组织：.text（代码）、.rdata（只读数据）、.data（可写数据）
+    等。文件里的raw offset和内存里的RVA是两套坐标，手工装载时按节映射。
+    Antheil的Iamdec是个"裸dll"，靠手工映射加载。PE还有两样结构：导入表
+    是dll加载时loader填写的函数地址表，导出表是模块暴露函数名的索引。
+
+
+  1.3  JIT与compileMethod
+
+    一个方法在编译后是一段IL字节。首次调用才编译（懒编译）：方法开头放一个
+    "桩"（stub），stub里藏着这个方法的内部句柄（MethodDesc）。第一次调用
+    走进stub，解出MethodDesc、保存现场，然后触发JIT编译，编译完把stub
+    改写成跳转编译结果——第二次调用直接执行机器码。所有方法编译都过
+    ICorJitInfo::compileMethod这道门。但还有"提前偷看"的路径会绕过它
+    直接读方法体——所以jithook必须多守一道门：canInline这个入口也得拦。
+
+
+  1.4  方法表示法：MethodDesc与方法体
+
+    JIT编译时从stub里解出的MethodDesc就是compileMethod收到的ftn。它是
+    CLR内部给每个方法分配的对象，指向方法体的元数据结构而非方法体本身，jithook
+    靠它拿方法体字节。方法体在磁盘是一段字节：COR_ILMETHOD头（FatHeader
+    开头的标志、CodeSize、MaxStack、局部变量签名令牌）加IL加EH表，JIT前端
+    的Importer就是读这段字节转成内部树。jithook解析方法体先读FatHeader，
+    按CodeSize和EH区信息把方法体完整拿下来，解密后原样交回。
+
+
+    方法从磁盘到执行的完整路径：
+      磁盘IL字节 -> CLR加载映射进内存 -> 注册MethodDesc -> 首次调用走stub
+       -> JIT经compileMethod读内存IL -> 机器码
+    关键在于CLR加载时已把IL映射进内存，JIT读的是内存地址而不是重新读文件。
+    jithook能在compileMethod入口拦下，靠的就是这条链路。
+
+
+  简明概念
+      IL             方法体在磁盘的字节码形态
+      method         方法：方法体 + 局部变量签名 + EH表
+      EH表           异常处理区域表（try/catch/finally）
+      compileMethod  JIT编译入口（ICorJitInfo）
+      canInline      JIT问"能否内联"的回调（vtable slot 6）
+      bundle         .NET单文件打包容器
+      marker         40字节：8B header偏移 + 32B签名
+      lamapp         自定义数据区（.lamapp节）
+      LoadBare       手工映射裸PE的函数
+      Tier0          快速JIT：首调不优化，启动快
+      Tier1          后台优化编译：方法热了重新编译
+      OSR            栈上替换：长循环原地升级编译
+      R2R            ReadyToRun预编译native映像
+      MethodDesc     CLR内部的方法表示（compileMethod的ftn指向）
+      COR_ILMETHOD   方法体头：CodeSize/MaxStack/EH区
+      AppHost        .NET单文件的原生引导壳
+      hostfxr        运行时定位与加载器（.NET host）
+
+
+------------------------------------------------------------------------
+  二  Lamarr容器
+------------------------------------------------------------------------
+
+    Lamarr是半字节（nibble，不是半字）对齐的LZ风格变体，算法细节可回顾
+    Lamarr/FORMAT.TXT。算法压缩一段连续字节；程序是一堆字节块——主程序、
+    每个依赖dll、配置文件。Lamarr容器把这些块组织起来：每块独立压缩，
+    头部记录偏移与长度。
+
+
+  2.1  容器布局
+
+      "Lamarr!!" 魔数               8B
+      条目数 entry count            u32
+      原始总大小 total orig size    u32
+      压缩总大小 total comp size    u32
+      条目表 entry table            20B × N
+      名字区 names                  UTF-8，4对齐
+      压缩块 compressed blocks      每条目对应一个独立Lamarr流
+
+    条目表每条20字节：nameLen/rawLen/compLen/compOff。
+
+
+  2.2  条目语义
+
+    条目0 = 主dll，其余 = 托管依赖（名单由deps.json决定：managed按表
+    从发布目录收集，native从bundle剥离同名单）。每条目的压缩块是独立流，
+    compOff相对容器开头；解压按表取块，各自解出。
+
+
+  2.3  与Antheil的关系
+
+    managed与native的容器以"Lamarr!!"为魔数；Antheil的.rdata没有这个
+    魔数——头64B是随机IA64密钥区，种子由它派生，BSJB伪头挪进数据区第一块
+    （XOR gKBsjb），只复用条目表的20B条目结构（XOR写）与Lamarr压缩流，
+    方法体加密做在压缩之上。
+
+
+------------------------------------------------------------------------
+  三  为什么需要Antheil
+------------------------------------------------------------------------
+
+    单文件解决了分发，但留下两个问题：体积和明文。体积由Lamarr压缩解决，
+    明文则由Antheil解决。
+
+
+  3.1 明文问题
+
+    单文件里的条目是完整IL。用ILSpy / dnSpy打开主程序，代码还原度很高，
+    依赖的NuGet包也一目了然。native打包只是把IL压缩过，运行时解压成完整IL
+    再交给JIT，dump内存照样能拿回原始IL。压缩挡不住静态反编译。
+
+
+  3.2 思路：让明文不存在
+
+    与其压缩明文，不如让IL明文不存在。方法体在磁盘上直接加密，JIT编译时
+    现场解密。
+
+      - 静态dump文件 -> 全是密文，反编译失败
+      - 内联 / Tier1 / OSR提前读方法体 -> 读到密文 -> 拦下
+      - 内存里解密过的IL是临时的，编译完即弃
+
+    加密不能只在打包时做，还得在JIT编译时解密——jithook就是干这个的。
+
+      1. 方法体加密    MethodEncryptor：写密文 + CRC32签名表
+      2. JIT解密      jithook：compileMethod解密 + canInline门禁
+      3. 条目伪装      真解码器 vs 蜜罐 + 随机诱饵
+
+    如此，逆向者能拿到的完整明文只有以万行计的机器码。
+
+
+------------------------------------------------------------------------
+  四  宏观架构
+------------------------------------------------------------------------
+
+  4.1 产物布局
+
+      PE头
+      .text         antheil_stub.asm入口壳（找hostfxr）
+      marker 40B    8B header偏移 + 32B签名
+      .rdata        IA64密钥区/头/表/名称/数据区
+      bundle数据    BootAntheil + 重建的deps.json和runtimeconfig
+      bundle头      重建的.NET bundle header（文件尾）
+
+
+  4.2 三个状态
+
+      磁盘态：主程序方法体加密，依赖默认压缩，seed XOR
+      内存态：BootAntheil解出主程序IL（已解密）交给JIT
+      JIT态：jithook现场解密方法体，编译成机器码执行
+
+      这套东西防不住认真逆向的高手团队，但静态分析基本失效，动态分析
+      每走一步都得先过jithook和反调试。
+
+
+  组件与职责
+      PeWriterAntheil.cs      打包器，重写PE、组bundle、写.rdata
+      antheil_stub.asm        入口壳（native，启动CLR）
+      antheil_paged.asm       Iamdec解码器（4KB页解码）
+      antlion_deco.asm        z0.dll蜜罐（假gzip解码器）
+      jithook.asm             JIT钩子（compileMethod + canInline）
+      BootAntheil             托管引导，解析/解密/装钩子
+      MethodEncryptor.cs      方法体加密器
+      build_asm.ps1           汇编编译 + 调打包器
+
+
+------------------------------------------------------------------------
+  五  容器与条目体系
+------------------------------------------------------------------------
+
+  5.1 条目清单
+
+    bundle里放的是这些东西，按打包顺序：
+
+      BootAntheil    主程序条目，替换原主程序
+      依赖dll        托管依赖，默认压缩，加密显式指定
+      真解码器        antheil_paged.asm（4KB页解码、混入主程序压缩流）
+      jithook        jithook.dll
+      签名表         签名表，每条记录16字节（crc2 + 第二层密钥）
+      诱饵           蜜罐（z0.dll假gzip解码器）+ 4个随机条目
+
+    名字区写入时，钩子/签名表/诱饵这些特殊条目换成随机假名
+     （和诱饵名同款的小写串），运行时按表索引定位——产物里没有特殊条目名，
+    也没有加密特征，名字区只有主程序名、依赖名和一堆随机小写串。
+
+
+  5.2 .lamapp区
+
+    条目清单存在.lamapp区，即PE的.rdata节。逐字段：
+
+      0    64B    IA64密钥区（随机，DeriveSeed派生种子）
+      64   4B     payload FNV-1a哈希（打包期校验，运行不依赖）
+      68   ...    随机填充 + bundle头（XOR uKey）+ 随机填充
+      ...  ...    数据区 8对齐
+
+    数据区第一块是BSJB伪头，XOR gKBsjb落盘；真实条目、诱饵、垃圾块按随机
+    顺序物理排列，核心穿插打散，gzip总是靠后、前后夹垃圾块。bundle头四个
+    u32与派生key异或，直接读是噪音。lamapp里没有明文可读的metadata头——
+    扫描BSJB/版本号只会命中新bundle的Boot入口。
+
+
+  5.3 BSJB伪头逐字节
+
+    伪头只有64字节，按BuildFakeBsjb拼装，字节级看是：
+
+      0     42 53 4A 42                 "BSJB" 魔数
+      4     01 00                       major = 1
+      6     01 00                       minor = 1
+      8     00 00 00 00                 保留
+      12    0C                          version字符串长度 = 12
+      13    00 00 00                    保留
+      16    76 34 2E 30 2E 33 30 33 31 39    "v4.0.30319"（12字节）
+      28    00 00                       保留
+      30    02                          声明2个stream
+      31    00                          保留
+      32    4字节                        #~ 指向（诱饵数据）的偏移
+      36    4字节                        #~ 长度
+      40    23 7E                       "#~" 名字
+      42    00 00                       保留
+      44    4字节                        #Strings指向（名字区）的偏移
+      48    4字节                        #Strings长度
+      52    23 53 74 72 69 6E 67 73     "#Strings"（8字节，到59）
+      60    00 00 00 00                 保留
+
+    偏移32和44这两个字段，指向的不是真metadata，而是诱饵区（#~ 指向解码器
+    假数据、#Strings指向名字区）。标准解析器走到这里，拿到的是一份"看起来
+    合法、读起来是垃圾"的表。为什么这一套能骗过标准解析器：.NET工具读程序集
+    元数据，定位沿PE头 -> CLI头 -> Metadata目录 -> MetadataRoot，然后按
+    #~和#Strings两个stream的偏移去读表和字符串。伪头给出的是合法格式的偏移
+    和长度，但#~指向的数据是解码器假数据，解析出来是乱码表，#Strings指向的
+    名字区也不是真正的元数据字符串堆。工具按偏移读完，要么解析失败，要么得
+    到垃圾，但不会因为"结构不合法"直接报错。于是逆向者得到的是困惑，而不是
+    明确的失败。
+
+
+  5.4 密钥派生
+
+      seed       = DeriveSeed，由lamapp前64B四路FNV乱序派生
+      K1         = FNV-1a：h = LK0A^LK0B，对seed逐字节
+                   h ^= b; h *= LK1A^LK1B
+      K2         = 4元素置换：线性同余推进 + 交换，由k派生
+      K3         = 逐槽key：K3(k, i)，每行独立
+      gKBsjb     = seed派生，BSJB伪头XOR
+      rgSeedKey  = SeedKey(seed)，加密依赖与主程序压缩流XOR
+      GenDisturb = 明文依赖头部扰动key，独立于seed链，每产物不同
+      LamKey / LamPerm / LamSlot是打包侧的对应实现
+
+    配合方式：种子由IA64密钥区派生，重打包换密钥区即全链换钥匙，旧产物难以
+    复用分析结论。扰动key刻意独立于种子链——公开依赖的明文随手可下载，若
+    共用种子派生key，拿明文对比密文就能还原整条链；独立派生后，扰动只破坏
+    扫描特征，不提供任何推导素材。派生出的种子密钥不整体留在内存，分片存于
+    _skA到_skD，用时由Sk()重组、用完清零，内存里找不到连续16字节的密钥。
+
+
+  5.5 设计权衡：为什么XOR不是AES
+
+    方法体加密用的是XOR+密钥派生，不是AES。两个理由：
+      1. 成本：AES每次编译现场解密的开销大得多，XOR逐字节几乎免费。
+          方法体可能被编译两遍（Tier0/Tier1），开销会被放大。
+      2. 威胁模型：目标不是密码学强度，而是挡静态反编译和
+          通用工具流水线。XOR密文足以让它们全部翻车。种子随机+重打包换钥匙，
+          两次产物互不相同，避免固定密钥被复用。
+
+    代价是密码学上限摆在这：第一层jit_key是32位FNV、第二层uKey2是64位
+    随机，但XOR流的数学结构没变。拿到一段明文-密文对仍可枚举流验证，命中后
+    掩码可算、第二层密钥随之恢复，两层并不独立。变体号只有两位，第4种映射
+    回第1种，只添反汇编噪音不加熵。真正的防线是重打包换钥匙、密钥分片存储，
+    以及种子掩码产物派生。
+
+    简单来说：密码学选型要匹配威胁模型和性能——防君子不防小人，
+    但这里的"君子"（通用工具）已经全灭了。
+
+
+  5.6 解码规则
+
+    条目在表头有三个判定。rawLen为0x7FFFFFFF（明文标记）时是明文条目，直接
+    取compOff处compLen字节——依赖默认压缩，关闭压缩或命中不压缩名单才明文；
+    compLen等于rawLen是原样XOR KSeed还原；compLen小于rawLen是压缩，按
+    4KB页逐页调Iamdec。主程序压缩流整体XOR后落盘，压缩流里的metadata头
+    字面量在磁盘上不可见。
+
+
+  Iamdec接口签名
+      Iamdec(state 0x38B, hist 0x80000B, page 0x1000B, src)
+      返回0成功；逐页调用，state / hist跨页保持。
+
+
+------------------------------------------------------------------------
+  六  BootAntheil
+------------------------------------------------------------------------
+
+  6.1 AppHost与hostfxr：exe是怎么启动的
+
+    .NET单文件exe的最外层是apphost，说白了是个原生壳，不是托管代码。
+    它先读runtimeconfig.json定位runtime版本，加载hostfxr（.NET的hosting
+    入口），由hostfxr加载CoreCLR并传入托管入口。antheil_stub.asm手写复刻
+    的正是这一套：遍历PEB（进程环境块）找kernel32、解析API、找.NET root
+    （DOTNET_ROOT环境变量->注册表 -> ProgramFiles）、选hostfxr，最后调
+    hostfxr_main_bundle_startupinfo。区别是antheil_stub没有导入表，API
+    全靠位置无关代码在运行中解析。
+
+    它怎么在"无导入表"下调用API？依次是：
+
+      1. 从PEB出发，沿PEB_LDR_DATA的InMemoryOrderModuleList
+          找kernel32/ntdll基址。
+      2. 在模块导出表（Export Directory）里按名字找函数，ResolveApi
+          就是这段逻辑。
+      3. 跨模块再查用ResolveApiIn（指定模块）。
+
+    PEB -> PEB_LDR_DATA -> InMemoryOrderModuleList -> 双向链表遍历，
+    每个节点给出一个已加载模块的基址和名字。这就是shellcode的基本功；
+    LoadBare加载Iamdec是同一思路：裸dll不需要导入表，因为压根没有导入。
+
+
+  6.2 整体时序
+
+    exe启动
+      |-- antheil_stub.asm（找hostfxr） -> hostfxr_main_bundle
+      |-- CLR加载bundle主程序，即BootAntheil
+      |-- BootAntheil.Main
+      |       |-- AD()             多维反调试
+      |       |-- X0()             伪造MethodDesc
+      |       |-- X1()             解析.lamapp（seed -> key -> 表）
+      |       |-- EnsureDecoder()  收段重组Iamdec -> LoadBare
+      |       |-- X3()             解主程序（XOR / 按页Iamdec）
+      |       |-- W1()             写元数据 + 注册Resolving
+      |       -- invoke            主程序Main
+      -- 主程序运行（依赖按需从bundle解出）
+
+
+  6.3 AD：反调试
+
+    调试器是最直接的观察者，attach上来内存明文一目了然。多种手段轮着查：
+    IsDebuggerPresent、CheckRemoteDebuggerPresent、
+    NtQueryInformationProcess查调试端口、PEB.BeingDebugged直读、硬件断点
+    寄存器、模块名单扫描，还有profiler环境变量检测。任何一种命中直接
+    Environment.FailFast(null)。PEB直读绕过对API的hook，profiler检测封住
+    ICorProfiler注入路径。检测不只在启动时做一次：后台反调试线程持续运转，
+    时间戳校验让单步调试的线程因拖慢而超时自毁，线程本身用
+    NtSetInformationThread对调试器隐藏，jithook的.text还定时校验防运行时
+    patch。反调试过了，置g_adFlag互锁标志（SetAntiDebugFlag）。jithook在
+    compileMethod入口查它，patch掉AD直接ud2自毁——AD与解密链绑死。
+    另有条窗口枚举路径（WndScan）恒返回false，只在反调试判定里出现，
+    纯粹为了让逆向者误以为存在窗口级检测；哨兵常量检查分布在多个方法，
+    对任一处的单一patch都无法解除整条反调试链。
+
+    它们同样拦不住高手，但把"随手attach"、单步跟踪和"profiler分析"
+    的代价都抬高了。
+
+
+  6.4 X0：伪造MethodDesc
+
+    CoreCLR解析bundle时会调用主程序预设的方法入口。X0在内存拼一个最小的
+    MethodDesc：栈上放几条指令（nop*4 + jmp+0 + ret），再补全必要头字段，
+    让CLR能成功调过去。它不干活，只让CLR以为这里有个方法。
+
+
+  6.5 X1：解析.lamapp
+
+    从IA64密钥区派生种子，K1派生主key，K2置换加K3逐槽派生slot key，
+    按置换解开bundle头，再按20字节一条解条目表。表里有真条目也有诱饵，
+    X1只解出来，不区分——区分是后面各步按表索引做的事。
+    解析收尾时RestoreData就地还原主程序流XOR与明文依赖扰动，此后各步
+    读到的是原始字节。
+
+
+  6.6 EnsureDecoder与LoadBare
+
+    EnsureDecoder从主程序压缩流里收段重组Iamdec，LoadBare映射进内存。
+    解码器没有独立条目：打包时切成段混进压缩流，段表记在主程序条目头部，
+    运行时按表收集、按序拼接。段插在压缩流中段，等距加随机抖动，避开流头。
+    每段在打包端按字节反转（大端序）写入，收集时翻回小端再拼接——直接从
+    压缩流提取的段是倒序字节，无法当代码执行。解码器导出名每产物随机，
+    没有固定的标识。LoadBare能这么"裸"，全靠Iamdec：无导入表、无重定位、
+    最重要的是位置无关。
+    映射只需三步：
+
+      - 读PE头，找.text / .rdata两个节
+      - VirtualAlloc一块RWX
+      - .text拷到基址，.rdata按RVA摆到偏移处
+
+    返回基址直接当函数指针用。正常dll加载还要做导入表修复和重定位，Iamdec
+    刻意只用基址相对寻址、不依赖外部符号，所以没有导入表、没有重定位，三步
+    就够，免去商业壳常见的导入表修复和重定位。位置无关的代码不依赖绝对地址，
+    全靠相对寻址，换基址也能跑。
+
+
+  6.7 X3：解出主程序
+
+    条目有三种形态：rawLen为明文标记时直接取字节（压缩关闭或命中不压缩名单时
+    出现，主程序始终压缩）；compLen等于rawLen是没压缩，直接XOR KSeed还原；
+    compLen小于rawLen是压缩，按4KB一页逐页调Iamdec。按页解码抽在X3Comp
+    里，受jithook保护，逆向者无法直接读到它的解压循环。
+
+    分页解码器接口固定：state（0x38字节工作区）、hist（0x80000字节历史窗）、
+    page（0x1000字节输出页）、src（压缩源）。最后一页不足4KB按实际长度收尾。
+    解出来是完整托管IL，但它还要依赖别的dll。
+
+
+  6.8 W1：依赖与元数据
+
+    CoreCLR单文件机制只认deps.json / runtimeconfig.json。W1做两件事：
+    把必要元数据写进内存里的bundle结构让解析器认账，注册
+    AssemblyLoadContext.Resolving——CLR缺哪个依赖就从bundle解出哪个（XOR
+    或按页解码），LoadFromStream喂回去。之后控制权交给真正的主程序入口。
+
+
+------------------------------------------------------------------------
+  七  jithook
+------------------------------------------------------------------------
+
+    方法体在磁盘是密文，所有要读方法体的路径都得经过解密。
+    但"所有路径"这句话，是踩完坑才确认、成立的。
+
+    最初只钩compileMethod——编译的必经入口，在这里把IL异或回来交给JIT。
+    程序能跑但跑不稳：同样的输入，有时正常，有时0x02345678，有时FailFast，
+    有时访问违例。五花八门，明显指向同一个问题——还有别的路径在提前读方法体。
+
+    顺着崩溃栈查，读者是内联分析。编译一个方法前，JIT会问"它能不能内联进来"，
+    问话过程会读取被内联方法的IL——不经过compileMethod，直接从原始image拿
+    字节，拿到的是密文。密文按指令解析全是垃圾，编译结果自然是错的，于是崩溃。
+
+    解法是同时钩住canInline（ICorJitInfo vtable slot 6），对加密方法直接
+    返回INLINE_NEVER：内联分析拿不到方法体，也就不会去读密文。钩完之后随机
+    崩溃消失。
+
+
+  7.1 ICorJitInfo vtable与原子安装
+
+    ICorJitInfo的vtable是一张函数指针表，JIT编译时问CLR要方法体信息
+    （getMethodInfo、canInline和compileMethod）都走它，钩子换的就是其中
+    两个槽位。compileMethod在所有支持的运行时里都是slot 0（稳定），但
+    getMethodInfo / canInline的槽位偏移随CoreCLR版本漂移，逐版本对过
+    corjit.h / corinfo.h：
+
+      net5      gmi 0x18  ci 0x20
+      net6-7    gmi 0x20  ci 0x28
+      net8      gmi 0x20  ci 0x30
+      net9-10   gmi 0x28  ci 0x40
+
+    BootAntheil启动时按Environment.Version.Major查表，调SetJitSlots把
+    两个偏移下发给jithook（ApplyJitSlots），compileMethod则固定slot 0。
+    InstallJitHook做两件事：
+
+      1. 保存原槽位指针（解密后要调回原compileMethod）
+      2. 用lock cmpxchg原子替换新指针
+
+    原子安装不是洁癖：多线程并发编译时，如果替换写了一半就被另一个线程读到，
+    vtable就是坏的，程序在启动阶段就崩。cmpxchg保证替换要么完整发生、
+    要么没发生。
+
+
+  7.2 compileMethod解密流程
+
+    compileMethod收到的ftn就是stub里解出的MethodDesc。jithook按它读方法体
+    字节、算CRC32查签名表——命中即加密方法，进入下面的解密。查表发生在解密
+    之前，所以签名表不必保密，可以公开放在bundle里。
+
+      compileMethod(ftn, ...)
+         sig = 查签名表(ftn)              //CRC32指纹
+        if未命中:
+            return原compileMethod(...)  //非加密方法放行
+        //方法体是密文，现场两层解密
+        分配临时缓冲（code size + EH区大小）
+        还原uKey2 = 签名表高64 ^ mask    //变体v=(uKey2^jit_key)&3
+        IL = 方法体字节 ^ 流(uKey2, v)   //第二层，变体流+置换+CFB
+        IL = IL ^ 流(jit_key, v0)       //第一层，固定变体0
+        拷贝EH表:
+            if small:    拷1节
+            if fat:      按more_sections整块拷
+                          长度受dataSize上限保护
+        解密后的方法体 + EH表交给JIT继续编译
+
+
+  7.3 EH表：small与fat
+
+    方法体的字节布局：COR_ILMETHOD头 + IL字节 + EH表。EH表不单独存放，
+    紧跟在IL字节后面：
+
+      [COR_ILMETHOD头 (Fat: 12B)]
+      [IL字节 CodeSize]
+      [EH表 (small: 1节 | fat: N节 + more_sections)]
+
+    small布局只有一个节，fat布局带more sections计数，后面跟一整块多节数据。
+    第一版只按small拷贝，fat方法编译时JIT顺着more sections去读后面的EH表
+    ——那部分根本没拷进临时缓冲，直接越界读。
+
+    拷贝方法体时要连EH表一起搬：jithook把方法体从原位置挪到临时缓冲，
+    EH表虽没加密，不跟着搬的话JIT往后读EH区就踩到缓冲外的数据。
+
+    修复是区分small/fat：fat按more sections数量整块拷，并对拷贝长度加
+    dataSize上限，杜绝越界。
+
+
+  7.4 还有几条不经过compileMethod的路径
+
+    compileMethod是明面上的门，但还有几条路径不经过它，也会读方法体：
+
+      1. 内联分析（canInline）：编译调用方前先读被内联方法的IL。
+          拦截：canInline对加密方法返回INLINE_NEVER。
+      2. Tier1预编译：分层编译的快速路径，也可能触碰方法体。
+          拦截：加密方法不走Tier1快速路径，或同样过签名表。
+      3. OSR（栈上替换）：长循环的栈上替换需要重新编译，最终还是走编译入口
+          被compileMethod拦住。
+
+    三者只要有一个拿到密文IL，编译结果就是垃圾——这就是早期"症状五花八门"
+    的根源。
+
+
+  7.5 JIT编译生命周期
+
+    CLR统计每个方法的调用次数，超过阈值就安排后台线程重新优化编译。多数人
+    以为方法只编译一次，实际上分层编译（Tier0快速JIT + Tier1后台优化，
+    长循环还可能OSR）会让一个方法被编译两遍。这对jithook的含义很直接：
+    方法体解密可能被请求两次，解密必须幂等——每次从密文XOR，不能解过一次
+    就标记"已解密"然后放明文，否则第二次编译读到的是已经损坏的中间态。
+
+    还有一个前提：R2R（ReadyToRun）。发布时可以把方法预编译成native映像，
+    程序运行中JIT见到已有映像就不再编译——加密的方法体没人解密，加密形同虚设。
+    Antheil的打包链路不产生R2R映像，所有加密方法都必然走到JIT编译这一步、
+    被jithook拦下，"磁盘密文"才成立。
+
+    成本量级上：
+      - 方法体XOR：逐字节异或，整个程序的方法体也就毫秒级，且只在编译时发生
+      - 4KB页解码：Iamdec按页解压是主要成本，只在解主程序和依赖时发生一次。
+      - 启动总开销：线性、一次性，不随运行时间增长。
+
+
+  7.6 MethodEncryptor打包侧
+
+     对主程序及显式指定加密的依赖（SetEncryptDeps）：
+      逐方法:
+          p = 方法体，从FatHeader开头
+          uKey2 = 随机64位                   //第二层密钥，每方法独立
+          v = (uKey2 ^ jit_key) & 3         //变体号2bit 第4种映射回v0
+          IL = 方法体字节 ^ 流(jit_key, v0)  //第一层，固定变体
+          IL = IL ^ 流(uKey2, v)            //第二层
+          记录crc2与uKey2到签名表            //每条记录16字节
+    主程序始终加密；依赖由SetEncryptDeps显式指定才加密；其余只压缩不经
+    jithook。不压缩名单优先：命中即跳过加密。签名表作为独立条目进lamapp，
+    表项异或mask后落盘，防dump直接匹配；jit_key打包与运行时同一派生，即
+    Fnv1a(SeedKey(seed))（32位），种子在打包时提前生成、运行时由X1还原，
+    如此解密链形成闭环，难以从常量静态推导。
+
+    为什么用CRC32：它是"指纹"不是"密钥"。jithook在编译现场只有MethodDesc，
+    用指纹快速判断"这个方法被加密过没有"——查表在解密之前，所以签名表可以
+    公开存在bundle里。公开反而防篡改：攻击者删掉它，jithook就认为方法没
+    加密，密文IL直接交JIT编译出垃圾，程序崩溃。
+
+    W1/X4/X5/TCheck/X2/X3Comp/VerifyBodies这些boot自身也有方法进入加密。
+    其中校验类各部署两份、互为兜底：SelfCheck、CheckElapsed在jithook安装
+    前以明文执行，VerifyBodies、TCheck加入加密、安装后持续执行——明文版被
+    patch，受保护版仍会FailFast，反之亦然。build_boot同时收敛两组期望值。
+
+
+  7.7 调试器与JIT的交互
+
+    调试器也读IL：请求IL代码体（GetILCodeBody）、在方法下断点
+    （patch IL）。这些请求走的是调试器的通道，不经过compileMethod的解密。
+    所以逆向者调试加密方法时，拿到的IL还是密文——断点打在密文上没有任何意义。
+    这是反调试之外，动态分析还要过的最后一关。
+
+
+  jithook.dll导出
+      InstallJitHook            改写JIT vtable
+      SetJitHookKey             设置解密密钥
+      AddPayloadSig             灌入CRC32签名表
+      VerifyJitHook             校验JIT vtable未被恢复
+      SetAntiDebugFlag          反调试通过后置互锁标志
+      SetJitSlots               设置getMethodInfo/canInline槽位偏移
+
+  崩溃码族
+      0x02345678 / 0x80000003 / FailFast / AV -> 内联读密文，
+       或EH fat表漏拷
+
+
+------------------------------------------------------------------------
+  八  伪装与诱饵
+------------------------------------------------------------------------
+
+  逆向者的第一步通常是找解码器——在bundle条目里翻名字：既然这步可被预测，
+  就让它走错。bundle层的诱饵分两种：伪装成解码器的蜜罐，和随机条目。
+
+
+  8.1 两个解码器
+
+    真解码器（antheil_paged.asm）：仅400行，名字区是随机假名，运行时按表
+    索引取。蜜罐（z0.dll = antlion_deco.asm）是诱饵的一种：长达1500行，
+    装的却是假gzip解码器，导出z0_init / z0_read / z0_align / z0_size。
+
+
+  8.2 随机诱饵
+
+    打包器额外生成4个随机条目混进表里，名字4~16个小写字母。第一个是完整伪PE
+     （MZ + DOS stub + PE签名 + 伪造节表 + 随机x64代码），明文存放，PE工具
+    会识别为合法dll，提取或加载即失败。其余3个是gzip流：其中一个解压后是
+    一套完整的假VM壳：IL指令被生硬翻译成PPC字节码，旁边配着dispatch循环、
+    handler表和翻译映射表，逆向者看到的是一台被保护的虚拟机的全部零件；
+    另外两个只是随机x64指令。真实条目压缩流里残留的MZ片段也故意不清理，
+    作为额外的伪PE痕迹。
+
+    Pheropod是bundle层诱饵的代号：蜜罐伪装成解码器骗人逆向假gzip，随机诱饵
+    让人在伪PE和假VM壳上浪费时间。它不挡逆向者，只让其在错误目标上浪费时间。
+
+
+------------------------------------------------------------------------
+  九  构建与验证
+------------------------------------------------------------------------
+
+  9.1 示例项目构建
+
+      dotnet publish -c Release -r win-x64 --no-self-contained
+       -o ./publish -p:Packer=antheil
+
+    csproj NativeStubPack流程：
+
+       1. 示例项目普通publish（Packer=none）
+       2. 编译LamarrNativePack（打包器）
+       3. 编译BootAntheil（boot dll）
+       4. build_asm.ps1 -Packer antheil -Pack：一次调用完成stub编译 +
+           jithook + 打包，替换产物
+
+
+  9.2 build_asm.ps1
+
+    一个脚本管到底：工具链查找（vswhere -> VCToolsInstallDir -> PATH，
+    定位ml64 / link）-> 编译lamarr_stub（antheil模式为antheil_stub / 
+    Iamdec /z0三个stub）-> 编译jithook -> 带 -Pack时继续调
+    LamarrNativePack打包。
+
+    参数：
+      -AsmDir              汇编源码目录
+      -OutDir              产物目录（out/）
+      -Packer              antheil | native（决定编译哪些stub）
+      -Pack                是否继续调打包器
+      -InputPath / -Output / -Boot / -Decoder / -JitHook / Pheropod
+       / -Mode / -AppName / -PackerTfm / -CompressDeps / -EncryptDeps
+       / -NoCompressDeps / -RtcVersion / -RtcTiered
+
+      -EncryptDeps        逗号/分号分隔的依赖名，强制其方法加密走jithook
+                           （主程序始终加密，依赖不指定则只压缩）
+      -NoCompressDeps     逗号/分号分隔的依赖名，压缩默认开时排除；同时
+                           指定加密则跳过加密
+      -RtcVersion         runtimeconfig的framework版本（缺省5.0.0），
+                           配LatestMajor后net5-10可解析到兼容版本
+      -RtcTiered          分层编译处理，off写false、default不写。用于防止
+                           10.0.13前的.NET 10 JIT在Tier1后台重编译时崩溃
+
+    csproj的NativeStubPack里，编译与打包合成一个Exec调用。
+
+
+  9.3 打包器视角：从单文件到Antheil产物
+
+    PeWriterAntheil的流程：
+
+      1. LoadStub / LoadBoot / LoadDecoder / LoadJitHook /
+          LoadPheropod / LoadPayload 读入各输入
+      2. GenIa64Area(64) 生成随机IA64密钥区DeriveSeed四路FNV派生seed，
+                          重打包即全链换钥
+      3. RebuildBundle   主程序换成BootAntheil，加密方法体，
+                          组装条目，解码器切段混入主程序压缩流
+      4. ComputeLayout  按节对齐重算布局
+      5. PatchStubVars  替换stub模板标记，写bundle头偏移
+      6. WriteFile      按布局写盘
+
+    前文的时序图是它的"读镜像"：同一份布局，一端写一端读。
+
+
+  9.4 验证
+
+      GUI主流程        完整跑通X6读节 -> X1解析 -> 解码器 ->
+                       jithook -> 主程序 
+      EhTestE         大EH表（11个catch），验证fat EH拷贝
+      EhTestS         单线程：基础链路
+      EhTestM         8线程并发：并发编译/解密稳定性
+
+
+  9.5 工具
+
+      CDB / WinDbg            抓栈、看崩溃现场，先禁用反调试
+      ILSpy / dnSpy           对照打包前后
+      Process Monitor         观察文件/注册表访问
+      dotnet --list-runtimes  确认hostfxr环境
+
+
+  9.6 阅读
+
+      Lamarr / LZMAT 规格                   Lamarr/FORMAT.TXT
+      ECMA-335                             方法体 / EH表规范
+      CoreCLR源码jit/corinfo.h ICorJitInfo  vtable布局
+
+
+  常见问题
+      0x02345678 / FailFast  -> 内联读密文，canInline没装
+      EH越界                 -> fat表漏拷
+      selftest非0            -> 解码器段错位或key不一致
+      ml64找不到              -> 缺VS Build Tools
+
+
+------------------------------------------------------------------------
+  十  攻防分析
+------------------------------------------------------------------------
+
+  10.1 攻击面
+
+      静态：bundle条目dump、.lamapp解析、解码器段的收集与重组
+      动态：内存dump（解密后IL）、attach、profiler注入、页错误捕获
+
+
+  10.2 已知弱点
+
+      - 反调试可被"先禁用再启动"绕过，但若通过patch禁用，SelfCheck的
+         方法体hash校验会使patch失效。
+      - 解密后的IL短暂存在于内存，窗口极小但存在；攻击者可借助页错误捕获
+         等OS层能力捕捉该窗口，防御方难以封堵。
+      - compileMethod的slot 0在.NET 5-10稳定，getMethodInfo/canInline
+        槽位偏移随版本漂移，新CoreCLR仍需维护上述偏移表。VerifyJitHook运行
+        后校验vtable[0]仍指向钩子，被还原即触发FailFast。
+      - 新bundle明文Boot是CLR运行时入口，metadata与核心IL必须可读。仅靠
+         方法重命名与部分加密抬高成本，挡不住整体dump，是当前最大分析面。
+      - jit_key依赖打包期种子，静态推导只能走完整解密链，但种子在运行中
+         必然出现于内存，因此动态分析可绕过此链。
+
+    没有不可破解的保护，只有让破解成本大于收益的保护。目标是让静态分析
+    基本失效、动态分析费时费力、大部分逆向者走三次弯路后就放弃了。
+
+
+------------------------------------------------------------------------

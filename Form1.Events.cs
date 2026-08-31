@@ -12,26 +12,39 @@ namespace WeaponDamageCalc;
 public partial class Form1
 {
     #region 武器选择
-    private void WeaponSelectedL(object? sender, EventArgs e)
+    private void WeaponSelected(bool bIsLeft, object? sender, EventArgs e)
     {
         try
         {
+            if (bSuppressUndo) return;
+            var cmb = bIsLeft ? cmbWeaponsL : cmbWeaponsR;
+            var wCurrent = bIsLeft ? wCurrentLeft : wCurrentRight;
+            string sSide = bIsLeft ? "L" : "R";
+            var dtRapidDeadline = bIsLeft ? dtRapidDeadlineL : dtRapidDeadlineR;
+            var sRapidStart = bIsLeft ? sRapidStartLeft : sRapidStartRight;
+
+            if (bRestoringSelection)
+            {
+                LogService.Debug("WeaponSelected: restoring selection, skip");
+                return;
+            }
             if (bInitializing)
             {
-                if (cmbWeaponsL.SelectedItem is WeaponData wInit)
+                if (cmb.SelectedItem is WeaponData wInit)
                 {
-                    wCurrentLeft = wInit;
-                    LoadWeaponToControls(wInit, true);
+                    if (bIsLeft) wCurrentLeft = wInit;
+                    else wCurrentRight = wInit;
+                    LoadWeaponToControls(wInit, bIsLeft);
                     StoreSnapshot();
                 }
                 return;
                 //初始化阶段直接加载不检查
             }
 
-            bool bIsRapid = sRapidStartLeft != null && (DateTime.Now - dtRapidDeadlineL).TotalMilliseconds < iRapidSettleMs;
+            bool bIsRapid = sRapidStart != null && (DateTime.Now - dtRapidDeadline).TotalMilliseconds < iRapidSettleMs;
             if (!bIsRapid)
             {
-                bool bWasRapid = sRapidStartLeft != null;
+                bool bWasRapid = sRapidStart != null;
                 if (bShowingAltStats)
                 {
                     bool bFocusLeft = ResolveSameWeaponFocus();
@@ -39,176 +52,82 @@ public partial class Form1
                         SyncAltStatFields(wCurrentLeft, amCurrentAltStat, true);
                     else if (!bFocusLeft && wCurrentRight != null && WeaponHasAltStats(wCurrentRight, amCurrentAltStat))
                         SyncAltStatFields(wCurrentRight, amCurrentAltStat, false);
-                    if (wCurrentLeft != null && HasUnsavedChanges(true, bCheckBothSides: true))
+                    if (wCurrent != null && HasUnsavedChanges(bIsLeft, bCheckBothSides: true))
                     {
-                        var drResult = MessageBox.Show("Unsaved alt stat changes to left weapon. Discard?",
+                        var drResult = MessageBox.Show($"Unsaved alt stat changes to {sSide.ToLower()} weapon. Discard?",
                             "Unsaved Changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                         if (drResult != DialogResult.Yes)
                         {
-                            cmbWeaponsL.SelectedIndexChanged -= WeaponSelectedL;
-                            cmbWeaponsL.SelectedItem = wCurrentLeft;
-                            cmbWeaponsL.SelectedIndexChanged += WeaponSelectedL;
+                            bRestoringSelection = true;
+                            cmb.SelectedItem = wCurrent;
+                            BeginInvoke(() => bRestoringSelection = false);
                             return;
                         }
                     }
                 }
-                else if (wCurrentLeft != null && HasUnsavedChanges(true))
+                else if (wCurrent != null && HasUnsavedChanges(bIsLeft))
                 {
-                    var drResult = MessageBox.Show("Unsaved changes to left weapon. Discard?",
+                    var drResult = MessageBox.Show($"Unsaved changes to {sSide.ToLower()} weapon. Discard?",
                         "Unsaved Changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                     if (drResult != DialogResult.Yes)
                     {
-                        cmbWeaponsL.SelectedIndexChanged -= WeaponSelectedL;
-                        cmbWeaponsL.SelectedItem = wCurrentLeft;
-                        cmbWeaponsL.SelectedIndexChanged += WeaponSelectedL;
+                        bRestoringSelection = true;
+                        cmb.SelectedItem = wCurrent;
+                        BeginInvoke(() => bRestoringSelection = false);
                         return;
                     }
                 }
                 PushUndo();
-                sRapidStartLeft = bWasRapid ? null : wCurrentLeft?.ScriptName;
+                if (bIsLeft) sRapidStartLeft = bWasRapid ? null : wCurrentLeft?.ScriptName;
+                else sRapidStartRight = bWasRapid ? null : wCurrentRight?.ScriptName;
             }
             //rapid中跳过弹窗和入栈 只更新截止时间
-            dtRapidDeadlineL = DateTime.Now.AddMilliseconds(iRapidSettleMs);
+            if (bIsLeft) dtRapidDeadlineL = DateTime.Now.AddMilliseconds(iRapidSettleMs);
+            else dtRapidDeadlineR = DateTime.Now.AddMilliseconds(iRapidSettleMs);
 
-            if (cmbWeaponsL.SelectedItem is WeaponData w)
+            if (cmb.SelectedItem is WeaponData w)
             {
-                wCurrentLeft = w;
-                LoadWeaponToControls(w, true);
+                if (bIsLeft) wCurrentLeft = w;
+                else wCurrentRight = w;
+                bUpdatingControls = true;
+                try { LoadWeaponToControls(w, bIsLeft); }
+                finally { bUpdatingControls = false; }
                 UpdateAllDamage();
                 pnlSpread.Invalidate();
                 pnlRecoil.Invalidate();
                 if (!bIsRapid)
-                    LogService.Debug($"Weapon selected L: {w.ScriptName}");
+                    LogService.Debug($"Weapon selected {sSide}: {w.ScriptName}");
                 else
-                    LogService.DebugDebounce("rapid_weapon_L", $"Rapid weapon L: {w.ScriptName}", 300);
-                if (bShowingAltStats && WeaponHasAltStats(w, amCurrentAltStat))
-                {
-                    bUpdatingControls = true;
-                    LoadAltStatsToControls(true, amCurrentAltStat);
-                    SetAltStatReadonly(true, amCurrentAltStat);
-                    bUpdatingControls = false;
-                    HighlightAltStatButton(amCurrentAltStat);
-                    UpdateAllDamage();
-                    pnlSpread.Invalidate();
-                    pnlRecoil.Invalidate();
-                    StoreSnapshot(bLeftOnly: true);
-                }
-                if (bShowingAltStats && !WeaponHasAltStats(w, amCurrentAltStat))
-                {
-                    RestoreAllNudEnabled(true);
-                    LoadWeaponToControls(w, true);
-                    HighlightAltStatButton(amCurrentAltStat);
-                    UpdateAllDamage();
-                    pnlSpread.Invalidate();
-                    pnlRecoil.Invalidate();
-                    StoreSnapshot(bLeftOnly: true);
-                }
-                if (!bShowingAltStats)
-                    StoreSnapshot(bLeftOnly: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            LogService.Error(ex, "WeaponSelectedL");
-        }
-    }
-
-    private void WeaponSelectedR(object? sender, EventArgs e)
-    {
-        try
-        {
-        if (bInitializing)
-            {
-                if (cmbWeaponsR.SelectedItem is WeaponData wInit)
-                {
-                    wCurrentRight = wInit;
-                    LoadWeaponToControls(wInit, false);
-                    StoreSnapshot();
-                }
-                return;
-            }
-
-            bool bIsRapid = sRapidStartRight != null && (DateTime.Now - dtRapidDeadlineR).TotalMilliseconds < iRapidSettleMs;
-            if (!bIsRapid)
-            {
-                bool bWasRapid = sRapidStartRight != null;
+                    LogService.DebugDebounce($"rapid_weapon_{sSide}", $"Rapid weapon {sSide}: {w.ScriptName}", 300);
                 if (bShowingAltStats)
                 {
-                    bool bFocusLeft = ResolveSameWeaponFocus();
-                    if (bFocusLeft && wCurrentLeft != null && WeaponHasAltStats(wCurrentLeft, amCurrentAltStat))
-                        SyncAltStatFields(wCurrentLeft, amCurrentAltStat, true);
-                    else if (!bFocusLeft && wCurrentRight != null && WeaponHasAltStats(wCurrentRight, amCurrentAltStat))
-                        SyncAltStatFields(wCurrentRight, amCurrentAltStat, false);
-                    if (wCurrentRight != null && HasUnsavedChanges(false, bCheckBothSides: true))
+                    bool bHasAltStats = WeaponHasAltStats(w, amCurrentAltStat);
+                    if (bHasAltStats)
                     {
-                        var drResult = MessageBox.Show("Unsaved alt stat changes to right weapon. Discard?",
-                            "Unsaved Changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                        if (drResult != DialogResult.Yes)
-                        {
-                            cmbWeaponsR.SelectedIndexChanged -= WeaponSelectedR;
-                            cmbWeaponsR.SelectedItem = wCurrentRight;
-                            cmbWeaponsR.SelectedIndexChanged += WeaponSelectedR;
-                            return;
-                        }
+                        bUpdatingControls = true;
+                        LoadAltStatsToControls(bIsLeft, amCurrentAltStat);
+                        SetAltStatReadonly(bIsLeft, amCurrentAltStat);
+                        bUpdatingControls = false;
                     }
-                }
-                else if (wCurrentRight != null && HasUnsavedChanges(false))
-                {
-                    var drResult = MessageBox.Show("Unsaved changes to right weapon. Discard?",
-                        "Unsaved Changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                    if (drResult != DialogResult.Yes)
+                    else
                     {
-                        cmbWeaponsR.SelectedIndexChanged -= WeaponSelectedR;
-                        cmbWeaponsR.SelectedItem = wCurrentRight;
-                        cmbWeaponsR.SelectedIndexChanged += WeaponSelectedR;
-                        return;
+                        RestoreAllNudEnabled(bIsLeft);
+                        bUpdatingControls = true;
+                        LoadWeaponToControls(w, bIsLeft);
+                        bUpdatingControls = false;
                     }
-                }
-                PushUndo();
-                sRapidStartRight = bWasRapid ? null : wCurrentRight?.ScriptName;
-            }
-            dtRapidDeadlineR = DateTime.Now.AddMilliseconds(iRapidSettleMs);
-
-            if (cmbWeaponsR.SelectedItem is WeaponData w)
-            {
-                wCurrentRight = w;
-                LoadWeaponToControls(w, false);
-                UpdateAllDamage();
-                pnlSpread.Invalidate();
-                pnlRecoil.Invalidate();
-                if (!bIsRapid)
-                    LogService.Debug($"Weapon selected R: {w.ScriptName}");
-                else
-                    LogService.DebugDebounce("rapid_weapon_R", $"Rapid weapon R: {w.ScriptName}", 300);
-                if (bShowingAltStats && WeaponHasAltStats(w, amCurrentAltStat))
-                {
-                    bUpdatingControls = true;
-                    LoadAltStatsToControls(false, amCurrentAltStat);
-                    SetAltStatReadonly(false, amCurrentAltStat);
-                    bUpdatingControls = false;
                     HighlightAltStatButton(amCurrentAltStat);
                     UpdateAllDamage();
                     pnlSpread.Invalidate();
                     pnlRecoil.Invalidate();
-                    StoreSnapshot(bLeftOnly: false);
                 }
-                if (bShowingAltStats && !WeaponHasAltStats(w, amCurrentAltStat))
-                {
-                    RestoreAllNudEnabled(false);
-                    LoadWeaponToControls(w, false);
-                    HighlightAltStatButton(amCurrentAltStat);
-                    UpdateAllDamage();
-                    pnlSpread.Invalidate();
-                    pnlRecoil.Invalidate();
-                    StoreSnapshot(bLeftOnly: false);
-                }
-                if (!bShowingAltStats)
-                    StoreSnapshot(bLeftOnly: false);
+                StoreSnapshot(bLeftOnly: bIsLeft);
+                SetC64Status("READY.");
             }
         }
         catch (Exception ex)
         {
-            LogService.Error(ex, "WeaponSelectedR");
+            LogService.Error(ex, $"WeaponSelected{(bIsLeft ? "L" : "R")}");
         }
     }
 
@@ -231,27 +150,27 @@ public partial class Form1
             {
                 var wTemp = new WeaponData();
                 SaveControlsToWeapon(wTemp, bIsLeft);
-                bool bDiff = !WeaponDataEquals(wTemp, wSnap);
+                bool bDiff = !VisibleValuesEqual(wTemp, wSnap);
                 LogService.Debug($"HasUnsavedChanges(sameWeapon, {(bIsLeft ? "L" : "R")} only): diff={bDiff}");
                 return bDiff;
             }
             var wTempL = new WeaponData(); SaveControlsToWeapon(wTempL, true);
             var wTempR = new WeaponData(); SaveControlsToWeapon(wTempR, false);
-            bool bLeftDiff = !WeaponDataEquals(wTempL, wSnapshotLeft);
-            bool bRightDiff = !WeaponDataEquals(wTempR, wSnapshotRight);
+            bool bLeftDiff = !VisibleValuesEqual(wTempL, wSnapshotLeft);
+            bool bRightDiff = !VisibleValuesEqual(wTempR, wSnapshotRight);
             bool bResult = bLeftDiff || bRightDiff;
             LogService.Debug($"HasUnsavedChanges(sameWeapon, both): L={bLeftDiff}, R={bRightDiff} -> {bResult}");
             return bResult;
         }
         var wTemp2 = new WeaponData();
         SaveControlsToWeapon(wTemp2, bIsLeft);
-        bool bDiff2 = !WeaponDataEquals(wTemp2, wSnap);
+        bool bDiff2 = !VisibleValuesEqual(wTemp2, wSnap);
         LogService.Debug($"HasUnsavedChanges({(bIsLeft ? "L" : "R")}): diff={bDiff2}");
         return bDiff2;
         //控件值写入临时对象与保存点快照比对
     }
 
-    private static bool WeaponDataEquals(WeaponData? wA, WeaponData? wB)//双浮点比对容忍0.0001误差 防止SaveControlsToWeapon的SliderStep浮点往返造成假阳性
+    private static bool VisibleValuesEqual(WeaponData? wA, WeaponData? wB)//双浮点比对容忍0.0001误差 防止SaveControlsToWeapon的SliderStep浮点往返造成假阳性
     {
         if (wA == null || wB == null) return wA == wB;
         return NullableEquals(wA.DamageHeadMultiplier, wB.DamageHeadMultiplier)
@@ -318,10 +237,10 @@ public partial class Form1
     {
         var wCmpL = new WeaponData(); SaveControlsToWeapon(wCmpL, true);
         var wCmpR = new WeaponData(); SaveControlsToWeapon(wCmpR, false);
-        if (!WeaponDataEquals(wCmpL, wCmpR))
+        if (!VisibleValuesEqual(wCmpL, wCmpR))
         {
-            bool bLeftDiff = !WeaponDataEquals(wCmpL, wSnapshotLeft);
-            bool bRightDiff = !WeaponDataEquals(wCmpR, wSnapshotRight);
+            bool bLeftDiff = !VisibleValuesEqual(wCmpL, wSnapshotLeft);
+            bool bRightDiff = !VisibleValuesEqual(wCmpR, wSnapshotRight);
             if (bLeftDiff && !bRightDiff) return true;
             if (!bLeftDiff && bRightDiff) return false;
         }
@@ -399,102 +318,111 @@ public partial class Form1
     #endregion
     #region 保存导出
 
+    private void CommitCurrentControlsToWeapons()
+    {
+        //保存是操作边界 结束rapid序列防止保存后的切换被误判为rapid
+        sRapidStartLeft = null;
+        sRapidStartRight = null;
+
+        //强制提交活跃控件的待定输入 防止NUD焦点未移走导致值未更新
+        var ctrlActive = this.ActiveControl;
+        if (ctrlActive != null) { this.ActiveControl = null; ctrlActive.Focus(); }
+        bool bSameWeapon = wCurrentLeft != null && wCurrentRight != null
+            && ReferenceEquals(wCurrentLeft, wCurrentRight);
+        if (bSameWeapon)
+        {
+            bool bFocusLeft = ResolveSameWeaponFocus();
+            if (bFocusLeft)
+            {
+                if (bShowingAltStats)
+                {
+                    SyncAltStatFields(wCurrentLeft!, amCurrentAltStat, true);
+                    var wOldClone = CloneWeaponData(wCurrentLeft!);
+                    SyncAltStatsToMatchTopLevel(wOldClone, wCurrentLeft!);
+                    LoadAltStatsToControls(true, amCurrentAltStat);
+                    LoadAltStatsToControls(false, amCurrentAltStat);
+                }
+                else
+                {
+                    var wOld = CloneWeaponData(wCurrentLeft!);
+                    SaveControlsToWeapon(wCurrentLeft!, true);
+                    SyncAltStatsToMatchTopLevel(wOld, wCurrentLeft!);
+                    LoadWeaponToControls(wCurrentLeft!, false);
+                }
+            }
+            else
+            {
+                if (bShowingAltStats)
+                {
+                    SyncAltStatFields(wCurrentRight!, amCurrentAltStat, false);
+                    var wOldClone = CloneWeaponData(wCurrentRight!);
+                    SyncAltStatsToMatchTopLevel(wOldClone, wCurrentRight!);
+                    LoadAltStatsToControls(false, amCurrentAltStat);
+                    LoadAltStatsToControls(true, amCurrentAltStat);
+                }
+                else
+                {
+                    var wOld = CloneWeaponData(wCurrentRight!);
+                    SaveControlsToWeapon(wCurrentRight!, false);
+                    SyncAltStatsToMatchTopLevel(wOld, wCurrentRight!);
+                    LoadWeaponToControls(wCurrentRight!, true);
+                }
+            }
+            UpdateAllDamage(); pnlSpread.Invalidate(); pnlRecoil.Invalidate();
+        }
+        else if (!bShowingAltStats)
+        {
+            if (wCurrentLeft != null)
+            {
+                var wOldL = CloneWeaponData(wCurrentLeft);
+                SaveControlsToWeapon(wCurrentLeft, true);
+                SyncAltStatsToMatchTopLevel(wOldL, wCurrentLeft);
+            }
+            if (wCurrentRight != null)
+            {
+                var wOldR = CloneWeaponData(wCurrentRight);
+                SaveControlsToWeapon(wCurrentRight, false);
+                SyncAltStatsToMatchTopLevel(wOldR, wCurrentRight);
+            }
+        }
+        if (bShowingAltStats && !bSameWeapon)
+        {
+            if (wCurrentLeft != null)
+            {
+                SyncAltStatFields(wCurrentLeft, amCurrentAltStat);
+                var wOldCloneL = CloneWeaponData(wCurrentLeft);
+                SyncAltStatsToMatchTopLevel(wOldCloneL, wCurrentLeft);
+            }
+            if (wCurrentRight != null && !ReferenceEquals(wCurrentLeft, wCurrentRight))
+            {
+                SyncAltStatFields(wCurrentRight, amCurrentAltStat);
+                var wOldCloneR = CloneWeaponData(wCurrentRight);
+                SyncAltStatsToMatchTopLevel(wOldCloneR, wCurrentRight);
+            }
+        }
+        //栈顶已是当前状态则不入栈 避免连续保存产生重复条目
+        bool bSameAsTop = llUndoStack.Count > 0;
+        if (bSameAsTop)
+        {
+            var ueLast = llUndoStack.Last!.Value;
+            var wTempL = new WeaponData(); SaveControlsToWeapon(wTempL, true);
+            var wTempR = new WeaponData(); SaveControlsToWeapon(wTempR, false);
+            bSameAsTop = VisibleValuesEqual(wTempL, ueLast.LeftData) && VisibleValuesEqual(wTempR, ueLast.RightData);
+        }
+        if (!bSameAsTop) PushUndo();
+        ClearRedo();
+        StoreSnapshot();
+        if (bShowingAltStats)
+            HighlightAltStatButton(amCurrentAltStat);
+    }
+
     private void BtnSave_Click(object? sender, EventArgs e)
     {
         if (System.Threading.Interlocked.Exchange(ref iSaveLock, 1) != 0) return;
         try
         {
             LogService.Info("BtnSave: saving weapons...");
-            //强制提交活跃控件的待定输入 防止NUD焦点未移走导致值未更新
-            var ctrlActive = this.ActiveControl;
-            if (ctrlActive != null) { this.ActiveControl = null; ctrlActive.Focus(); }
-            bool bSameWeapon = wCurrentLeft != null && wCurrentRight != null
-                && ReferenceEquals(wCurrentLeft, wCurrentRight);
-            if (bSameWeapon)
-            {
-                bool bFocusLeft = ResolveSameWeaponFocus();
-                if (bFocusLeft)
-                {
-                    if (bShowingAltStats)
-                    {
-                        SyncAltStatFields(wCurrentLeft!, amCurrentAltStat, true);
-                        var wOldClone = CloneWeaponData(wCurrentLeft!);
-                        SyncAltStatsToMatchTopLevel(wOldClone, wCurrentLeft!);
-                        LoadAltStatsToControls(true, amCurrentAltStat);
-                        LoadAltStatsToControls(false, amCurrentAltStat);
-                    }
-                    else
-                    {
-                        var wOld = CloneWeaponData(wCurrentLeft!);
-                        SaveControlsToWeapon(wCurrentLeft!, true);
-                        SyncAltStatsToMatchTopLevel(wOld, wCurrentLeft!);
-                        LoadWeaponToControls(wCurrentLeft!, false);
-                    }
-                }
-                else
-                {
-                    if (bShowingAltStats)
-                    {
-                        SyncAltStatFields(wCurrentRight!, amCurrentAltStat, false);
-                        var wOldClone = CloneWeaponData(wCurrentRight!);
-                        SyncAltStatsToMatchTopLevel(wOldClone, wCurrentRight!);
-                        LoadAltStatsToControls(false, amCurrentAltStat);
-                        LoadAltStatsToControls(true, amCurrentAltStat);
-                    }
-                    else
-                    {
-                        var wOld = CloneWeaponData(wCurrentRight!);
-                        SaveControlsToWeapon(wCurrentRight!, false);
-                        SyncAltStatsToMatchTopLevel(wOld, wCurrentRight!);
-                        LoadWeaponToControls(wCurrentRight!, true);
-                    }
-                }
-                UpdateAllDamage(); pnlSpread.Invalidate(); pnlRecoil.Invalidate();
-            }
-            else if (!bShowingAltStats)
-            {
-                if (wCurrentLeft != null)
-                {
-                    var wOldL = CloneWeaponData(wCurrentLeft);
-                    SaveControlsToWeapon(wCurrentLeft, true);
-                    SyncAltStatsToMatchTopLevel(wOldL, wCurrentLeft);
-                }
-                if (wCurrentRight != null)
-                {
-                    var wOldR = CloneWeaponData(wCurrentRight);
-                    SaveControlsToWeapon(wCurrentRight, false);
-                    SyncAltStatsToMatchTopLevel(wOldR, wCurrentRight);
-                }
-            }
-            if (bShowingAltStats && !bSameWeapon)
-            {
-                if (wCurrentLeft != null)
-                {
-                    SyncAltStatFields(wCurrentLeft, amCurrentAltStat);
-                    var wOldCloneL = CloneWeaponData(wCurrentLeft);
-                    SyncAltStatsToMatchTopLevel(wOldCloneL, wCurrentLeft);
-                }
-                if (wCurrentRight != null && !ReferenceEquals(wCurrentLeft, wCurrentRight))
-                {
-                    SyncAltStatFields(wCurrentRight, amCurrentAltStat);
-                    var wOldCloneR = CloneWeaponData(wCurrentRight);
-                    SyncAltStatsToMatchTopLevel(wOldCloneR, wCurrentRight);
-                }
-            }
-            //栈顶已是当前状态则不入栈 避免连续保存产生重复条目
-            bool bSameAsTop = llUndoStack.Count > 0;
-            if (bSameAsTop)
-            {
-                var ueLast = llUndoStack.Last!.Value;
-                var wTempL = new WeaponData(); SaveControlsToWeapon(wTempL, true);
-                var wTempR = new WeaponData(); SaveControlsToWeapon(wTempR, false);
-                bSameAsTop = WeaponDataEquals(wTempL, ueLast.LeftData) && WeaponDataEquals(wTempR, ueLast.RightData);
-            }
-            if (!bSameAsTop) PushUndo();
-            ClearRedo();
-            StoreSnapshot();
-            if (bShowingAltStats)
-                HighlightAltStatButton(amCurrentAltStat);
+            CommitCurrentControlsToWeapons();
             try
             {
                 SetC64Status("SAVING...");
@@ -519,7 +447,7 @@ public partial class Form1
     #endregion
     #region 导入与转换
 
-    private void BtnCsvToScripts_Click(object? sender, EventArgs e)
+    private async void BtnCsvToScripts_Click(object? sender, EventArgs e)
     {
         string sInitialDir = string.IsNullOrEmpty(sLastScriptsDir) ? AppContext.BaseDirectory : sLastScriptsDir;
         using var dlg = new FolderBrowserDialog { Description = "Select the folder containing weapon scripts (will be overwritten)", UseDescriptionForTitle = true, InitialDirectory = sInitialDir };
@@ -529,19 +457,17 @@ public partial class Form1
         if (MessageBox.Show($"Overwrite all scripts in the folder below with CSV data?\n\n{sDir}", "Confirm Overwrite", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         string sCsv = Path.Combine(AppContext.BaseDirectory, "weapons.csv");
         LogService.Info($"BtnCsvToScripts: exporting to {sDir}");
-        Task.Run(() =>
+        try
         {
-            try
-            {
-                string sLog = WeaponScriptService.ExportCsvToScripts(sCsv, sDir);
-                this.Invoke(() => { using var lf = new LogForm("Export Complete", sLog, bDarkMode); lf.ShowDialog(this); });
-            }
-            catch (Exception ex)
-            {
-                LogService.Error(ex, "BtnCsvToScripts");
-                this.Invoke(() => MessageBox.Show($"Export failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error));
-            }
-        });
+            string sLog = await Task.Run(() => WeaponScriptService.ExportCsvToScripts(sCsv, sDir));
+            var lf = new LogForm("Export Complete", sLog, bDarkMode);
+            lf.Show(this);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, "BtnCsvToScripts");
+            MessageBox.Show($"Export failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private async void BtnQuickExport_Click(object? sender, EventArgs e)
@@ -563,86 +489,7 @@ public partial class Form1
             }
 
             LogService.Info($"BtnQuickExport: exporting to {sLastScriptsDir}, altStats={bShowingAltStats}");
-            //强制提交活跃控件输入
-            var ctrlActive = this.ActiveControl;
-            if (ctrlActive != null) { this.ActiveControl = null; ctrlActive.Focus(); }
-            bool bSameWeapon = wCurrentLeft != null && wCurrentRight != null
-                && ReferenceEquals(wCurrentLeft, wCurrentRight);
-            if (bSameWeapon)
-            {
-                bool bFocusLeft = ResolveSameWeaponFocus();
-                if (bFocusLeft)
-                {
-                    if (bShowingAltStats)
-                    {
-                        SyncAltStatFields(wCurrentLeft!, amCurrentAltStat, true);
-                        var wOldClone = CloneWeaponData(wCurrentLeft!);
-                        SyncAltStatsToMatchTopLevel(wOldClone, wCurrentLeft!);
-                        LoadAltStatsToControls(true, amCurrentAltStat);
-                        LoadAltStatsToControls(false, amCurrentAltStat);
-                    }
-                    else
-                    {
-                        var wOld = CloneWeaponData(wCurrentLeft!);
-                        SaveControlsToWeapon(wCurrentLeft!, true);
-                        SyncAltStatsToMatchTopLevel(wOld, wCurrentLeft!);
-                        LoadWeaponToControls(wCurrentLeft!, false);
-                    }
-                }
-                else
-                {
-                    if (bShowingAltStats)
-                    {
-                        SyncAltStatFields(wCurrentRight!, amCurrentAltStat, false);
-                        var wOldClone = CloneWeaponData(wCurrentRight!);
-                        SyncAltStatsToMatchTopLevel(wOldClone, wCurrentRight!);
-                        LoadAltStatsToControls(false, amCurrentAltStat);
-                        LoadAltStatsToControls(true, amCurrentAltStat);
-                    }
-                    else
-                    {
-                        var wOld = CloneWeaponData(wCurrentRight!);
-                        SaveControlsToWeapon(wCurrentRight!, false);
-                        SyncAltStatsToMatchTopLevel(wOld, wCurrentRight!);
-                        LoadWeaponToControls(wCurrentRight!, true);
-                    }
-                }
-                UpdateAllDamage(); pnlSpread.Invalidate(); pnlRecoil.Invalidate();
-            }
-            else if (!bShowingAltStats)
-            {
-                if (wCurrentLeft != null)
-                {
-                    var wOldL = CloneWeaponData(wCurrentLeft);
-                    SaveControlsToWeapon(wCurrentLeft, true);
-                    SyncAltStatsToMatchTopLevel(wOldL, wCurrentLeft);
-                }
-                if (wCurrentRight != null)
-                {
-                    var wOldR = CloneWeaponData(wCurrentRight);
-                    SaveControlsToWeapon(wCurrentRight, false);
-                    SyncAltStatsToMatchTopLevel(wOldR, wCurrentRight);
-                }
-            }
-            else
-            {
-                if (wCurrentLeft != null)
-                {
-                    SyncAltStatFields(wCurrentLeft, amCurrentAltStat);
-                    var wOldCloneL = CloneWeaponData(wCurrentLeft);
-                    SyncAltStatsToMatchTopLevel(wOldCloneL, wCurrentLeft);
-                }
-                if (wCurrentRight != null && !ReferenceEquals(wCurrentLeft, wCurrentRight))
-                {
-                    SyncAltStatFields(wCurrentRight, amCurrentAltStat);
-                    var wOldCloneR = CloneWeaponData(wCurrentRight);
-                    SyncAltStatsToMatchTopLevel(wOldCloneR, wCurrentRight);
-                }
-            }
-            ClearRedo();
-            StoreSnapshot();
-            if (bShowingAltStats)
-                HighlightAltStatButton(amCurrentAltStat);
+            CommitCurrentControlsToWeapons();
             try
             {
                 SetC64Status("SAVING...");
@@ -673,7 +520,7 @@ public partial class Form1
         finally { System.Threading.Interlocked.Exchange(ref iSaveLock, 0); }
     }
 
-    private void BtnScriptsToCsv_Click(object? sender, EventArgs e)
+    private async void BtnScriptsToCsv_Click(object? sender, EventArgs e)
     {
         string sInitialDir = string.IsNullOrEmpty(sLastScriptsDir) ? AppContext.BaseDirectory : sLastScriptsDir;
         using var dlg = new FolderBrowserDialog { Description = "Select folder containing weapon scripts", UseDescriptionForTitle = true, InitialDirectory = sInitialDir };
@@ -682,22 +529,22 @@ public partial class Form1
         string sDir = dlg.SelectedPath;
         string sCsv = Path.Combine(AppContext.BaseDirectory, "weapons.csv");
         LogService.Info($"BtnScriptsToCsv: importing from {sDir}");
-        Task.Run(() =>
+        try
         {
-            try
-            {
-                string sLog = WeaponScriptService.ImportScriptsToCsv(sDir, sCsv);
-                this.Invoke(() => { RefreshWeaponList(); ClearUndoHistory(); using var lf = new LogForm("Import Complete", sLog, bDarkMode); lf.ShowDialog(this); });
-            }
-            catch (Exception ex)
-            {
-                LogService.Error(ex, "BtnScriptsToCsv");
-                this.Invoke(() => MessageBox.Show($"Import failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error));
-            }
-        });
+            string sLog = await Task.Run(() => WeaponScriptService.ImportScriptsToCsv(sDir, sCsv));
+            await RefreshWeaponList();
+            ClearUndoHistory();
+            var lf = new LogForm("Import Complete", sLog, bDarkMode);
+            lf.Show(this);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, "BtnScriptsToCsv");
+            MessageBox.Show($"Import failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
-    private void BtnConvertToTemplate_Click(object? sender, EventArgs e)
+    private async void BtnConvertToTemplate_Click(object? sender, EventArgs e)
     {
         string sInitialDir = string.IsNullOrEmpty(sLastScriptsDir) ? AppContext.BaseDirectory : sLastScriptsDir;
         using var dlg = new FolderBrowserDialog { Description = "Select folder containing weapon scripts to convert", UseDescriptionForTitle = true, InitialDirectory = sInitialDir };
@@ -708,19 +555,18 @@ public partial class Form1
         if (drResult == DialogResult.Cancel) return;
         bool bSimpleMode = (drResult == DialogResult.No);
         LogService.Info($"BtnConvertToTemplate: dir={sDir}, simpleMode={bSimpleMode}");
-        Task.Run(() =>
+        try
         {
-            try
-            {
-                string sLog = Tools.ScriptToTemplateConverter.ConvertAll(sDir, bSimpleMode);
-                this.Invoke(() => { RefreshWeaponList(); using var lf = new LogForm("Template Convert", sLog, bDarkMode); lf.ShowDialog(this); });
-            }
-            catch (Exception ex)
-            {
-                LogService.Error(ex, "BtnConvertToTemplate");
-                this.Invoke(() => MessageBox.Show($"Template convert failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error));
-            }
-        });
+            string sLog = await Task.Run(() => Tools.ScriptToTemplateConverter.ConvertAll(sDir, bSimpleMode));
+            await RefreshWeaponList();
+            var lf = new LogForm("Template Convert", sLog, bDarkMode);
+            lf.Show(this);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, "BtnConvertToTemplate");
+            MessageBox.Show($"Template convert failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private bool PickScriptsDir(string sDescription)
@@ -781,96 +627,109 @@ public partial class Form1
     #endregion
     #region 刷新和快捷键
 
-    private void BtnRefresh_Click(object? sender, EventArgs e)
+    private async void BtnRefresh_Click(object? sender, EventArgs e)
     {
         LogService.Debug("BtnRefresh clicked");
-        RefreshWeaponList();
+        await RefreshWeaponList();
     }
 
-    public async void RefreshWeaponList()
+    public async Task RefreshWeaponList()
     {
         if (bRefreshing) return;
         bRefreshing = true;
+        bSuppressUndo  = true;
         SetC64Status("LOADING...");
         string sLeftName = wCurrentLeft?.ScriptName ?? "";
         string sRightName = wCurrentRight?.ScriptName ?? "";
         LogService.Info($"RefreshWeaponList: from CSV, restoring {sLeftName} / {sRightName}");
         try
         {
-            await Task.Run(() =>
+            string sCsv = Path.Combine(AppContext.BaseDirectory, "weapons.csv");
+            rgWeapons = await Task.Run(() => CsvService.LoadWeapons(sCsv));
+            if (rgWeapons.Count == 0)
             {
-                string sCsv = Path.Combine(AppContext.BaseDirectory, "weapons.csv");
-                rgWeapons = CsvService.LoadWeapons(sCsv);
-                this.Invoke(() =>
+                wCurrentLeft = null;
+                wCurrentRight = null;
+                wSnapshotLeft = null;
+                wSnapshotRight = null;
+                tmrUndo?.Stop();
+                bUndoPending = false;
+            }
+            try
+            {
+                //先解绑事件防止刷新时弹出未保存确认
+                cmbWeaponsL.SelectedIndexChanged -= (s, ev) => WeaponSelected(true, s, ev);
+                cmbWeaponsR.SelectedIndexChanged -= (s, ev) => WeaponSelected(false, s, ev);
+                //DataSource设为null再赋值新列表 触发重新绑定
+                if (rgWeapons.Count > 0)
                 {
-                    try
-                    {
-                    //先解绑事件防止刷新时弹出未保存确认
-                    cmbWeaponsL.SelectedIndexChanged -= WeaponSelectedL;
-                    cmbWeaponsR.SelectedIndexChanged -= WeaponSelectedR;
-                    //DataSource设为null再赋值新列表 触发重新绑定
                     cmbWeaponsL.DataSource = null; cmbWeaponsL.DataSource = new List<WeaponData>(rgWeapons); cmbWeaponsL.DisplayMember = "PrintName";
                     cmbWeaponsR.DataSource = null; cmbWeaponsR.DataSource = new List<WeaponData>(rgWeapons); cmbWeaponsR.DisplayMember = "PrintName";
-                    if (rgWeapons.Count > 0)
+                    RestoreComboSelection(cmbWeaponsR, sRightName);
+                    RestoreComboSelection(cmbWeaponsL, sLeftName);
+                    cmbWeaponsL.SelectedIndexChanged += (s, ev) => WeaponSelected(true, s, ev); cmbWeaponsR.SelectedIndexChanged += (s, ev) => WeaponSelected(false, s, ev);
+                    wCurrentLeft = cmbWeaponsL.SelectedItem as WeaponData;
+                    wCurrentRight = cmbWeaponsR.SelectedItem as WeaponData;
+                    if (wCurrentLeft != null) { LoadWeaponToControls(wCurrentLeft, true); }
+                    if (wCurrentRight != null) { LoadWeaponToControls(wCurrentRight, false); }
+                    if (bShowingAltStats)
                     {
-                        RestoreComboSelection(cmbWeaponsR, sRightName);
-                        RestoreComboSelection(cmbWeaponsL, sLeftName);
-                        cmbWeaponsL.SelectedIndexChanged += WeaponSelectedL; cmbWeaponsR.SelectedIndexChanged += WeaponSelectedR;
-                        wCurrentLeft = cmbWeaponsL.SelectedItem as WeaponData;
-                        wCurrentRight = cmbWeaponsR.SelectedItem as WeaponData;
-                        if (wCurrentLeft != null) { LoadWeaponToControls(wCurrentLeft, true); }
-                        if (wCurrentRight != null) { LoadWeaponToControls(wCurrentRight, false); }
-                        if (bShowingAltStats)
-                        {
-                            if (wCurrentLeft != null && WeaponHasAltStats(wCurrentLeft, amCurrentAltStat))
-                                LoadAltStatsToControls(true, amCurrentAltStat);
-                            if (wCurrentRight != null && WeaponHasAltStats(wCurrentRight, amCurrentAltStat))
-                                LoadAltStatsToControls(false, amCurrentAltStat);
-                        }
-                        StoreSnapshot();
-                        if (bShowingAltStats)
-                            HighlightAltStatButton(amCurrentAltStat);
-                        UpdateAllDamage();
-                        pnlSpread.Invalidate();
-                        pnlRecoil.Invalidate();
+                        if (wCurrentLeft != null && WeaponHasAltStats(wCurrentLeft, amCurrentAltStat))
+                            LoadAltStatsToControls(true, amCurrentAltStat);
+                        if (wCurrentRight != null && WeaponHasAltStats(wCurrentRight, amCurrentAltStat))
+                            LoadAltStatsToControls(false, amCurrentAltStat);
                     }
-                    else
+                    StoreSnapshot();
+                    if (bShowingAltStats)
+                        HighlightAltStatButton(amCurrentAltStat);
+                    UpdateAllDamage();
+                    pnlSpread.Invalidate();
+                    pnlRecoil.Invalidate();
+                }
+                else
+                {
+                    cmbWeaponsL.DataSource = null;
+                    cmbWeaponsR.DataSource = null;
+                    cmbWeaponsL.SelectedIndexChanged += (s, ev) => WeaponSelected(true, s, ev);
+                    cmbWeaponsR.SelectedIndexChanged += (s, ev) => WeaponSelected(false, s, ev);
+                    if (bShowingAltStats)
                     {
-                        cmbWeaponsL.SelectedIndexChanged += WeaponSelectedL;
-                        cmbWeaponsR.SelectedIndexChanged += WeaponSelectedR;
-                        if (bShowingAltStats)
-                        {
-                            bShowingAltStats = false;
-                            RestoreAllNudEnabled(true);
-                            RestoreAllNudEnabled(false);
-                            ResetAltStatButtons();
-                        }
-                        wCurrentLeft = null;
-                        wCurrentRight = null;
-                        var wEmpty = new WeaponData();
-                        LoadWeaponToControls(wEmpty, true);
-                        LoadWeaponToControls(wEmpty, false);
-                        wSnapshotLeft = null;
-                        wSnapshotRight = null;
-                        UpdateAllDamage();
-                        pnlSpread.Invalidate();
-                        pnlRecoil.Invalidate();
+                        bShowingAltStats = false;
+                        RestoreAllNudEnabled(true);
+                        RestoreAllNudEnabled(false);
+                        ResetAltStatButtons();
                     }
-                    UpdateC64Labels(rgWeapons.Count > 0);
-                    }
-                    catch (Exception ex)
-                    {
-                        LogService.Error(ex, "RefreshWeaponList.Invoke");
-                    }
-                });
-            });
+                    wCurrentLeft = null;
+                    wCurrentRight = null;
+                    var wEmpty = new WeaponData();
+                    LoadWeaponToControls(wEmpty, true);
+                    LoadWeaponToControls(wEmpty, false);
+                    wSnapshotLeft = null;
+                    wSnapshotRight = null;
+                    UpdateAllDamage();
+                    pnlSpread.Invalidate();
+                    pnlRecoil.Invalidate();
+                }
+                UpdateC64Labels();
+            }
+            catch (Exception ex)
+            {
+                LogService.Error(ex, "RefreshWeaponList.Invoke");
+            }
         }
         catch (Exception ex)
         {
             LogService.Error(ex, "RefreshWeaponList");
-            this.Invoke(() => MessageBox.Show($"Refresh failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error));
+            MessageBox.Show($"Refresh failed: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-        finally { bRefreshing = false; SetC64Status("READY."); }
+        finally
+        {
+            bSuppressUndo = false;
+            tmrUndo?.Stop();
+            bUndoPending = false;
+            bRefreshing = false;
+            SetC64Status(rgWeapons.Count > 0 ? "READY." : "");
+        }
     }
 
     private static void RestoreComboSelection(ComboBox cmb, string sScriptName)
@@ -881,25 +740,31 @@ public partial class Form1
         cmb.SelectedIndex = 0;
     }
 
-    private void Form1_KeyDown(object? sender, KeyEventArgs e)
+    private async void Form1_KeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Control && e.Shift && e.KeyCode == Keys.S) { LogService.Debug("Hotkey: Ctrl+Shift+S"); e.SuppressKeyPress = true; FlashButton(btnQuickExport); BtnQuickExport_Click(sender, e); }
-        else if (e.Control && e.KeyCode == Keys.S) { LogService.Debug("Hotkey: Ctrl+S"); e.SuppressKeyPress = true; FlashButton(btnSave); BtnSave_Click(sender, e); }
-        else if (e.Control && e.KeyCode == Keys.Y) { LogService.Debug("Hotkey: Ctrl+Y (redo)"); e.SuppressKeyPress = true; PopRedo(); }
-        else if (e.Control && e.KeyCode == Keys.Z) { LogService.Debug("Hotkey: Ctrl+Z (undo)"); e.SuppressKeyPress = true; PopUndo(); }
-        else if (e.Control && e.KeyCode == Keys.D1) { LogService.Debug("Hotkey: Ctrl+1 (focus L)"); e.SuppressKeyPress = true; cmbWeaponsL.Focus(); cmbWeaponsL.DroppedDown = true; }
-        else if (e.Control && e.KeyCode == Keys.D2) { LogService.Debug("Hotkey: Ctrl+2 (focus R)"); e.SuppressKeyPress = true; cmbWeaponsR.Focus(); cmbWeaponsR.DroppedDown = true; }
-        else if (e.Control && e.KeyCode == Keys.R) { LogService.Debug("Hotkey: Ctrl+R (refresh)"); e.SuppressKeyPress = true; FlashButton(btnRefresh); RefreshWeaponList(); }
-        else if (e.Control && e.KeyCode is Keys.Up or Keys.Down or Keys.Left or Keys.Right) { LogService.Debug($"Hotkey: Ctrl+{e.KeyCode} (navigate focus)"); e.SuppressKeyPress = true; e.Handled = true; NavigateFocus(e.KeyCode); }
-        else if (e.KeyCode == Keys.F5) { LogService.Debug("Hotkey: F5 (refresh)"); e.SuppressKeyPress = true; FlashButton(btnRefresh); RefreshWeaponList(); }
-        #if DEBUG
-                else if (e.Control && e.Shift && e.KeyCode == Keys.F12)
-                {
-                    e.SuppressKeyPress = true;
-                    WeaponDamageCalc.Tools.CsvMapperTests.RunAll();
-                    WeaponDamageCalc.Tools.UndoTests.RunAll(this);
-                }
-        #endif
+        try
+        {
+            if (e.Control && e.Shift && e.KeyCode == Keys.S) { LogService.Debug("Hotkey: Ctrl+Shift+S"); e.SuppressKeyPress = true; FlashButton(btnQuickExport); BtnQuickExport_Click(sender, e); }
+            else if (e.Control && e.KeyCode == Keys.S) { LogService.Debug("Hotkey: Ctrl+S"); e.SuppressKeyPress = true; FlashButton(btnSave); BtnSave_Click(sender, e); }
+            else if (e.Control && e.KeyCode == Keys.Y) { LogService.Debug("Hotkey: Ctrl+Y (redo)"); e.SuppressKeyPress = true; PopRedo(); }
+            else if (e.Control && e.KeyCode == Keys.Z) { LogService.Debug("Hotkey: Ctrl+Z (undo)"); e.SuppressKeyPress = true; PopUndo(); }
+            else if (e.Control && e.KeyCode == Keys.D1) { LogService.Debug("Hotkey: Ctrl+1 (focus L)"); e.SuppressKeyPress = true; cmbWeaponsL.Focus(); cmbWeaponsL.DroppedDown = true; }
+            else if (e.Control && e.KeyCode == Keys.D2) { LogService.Debug("Hotkey: Ctrl+2 (focus R)"); e.SuppressKeyPress = true; cmbWeaponsR.Focus(); cmbWeaponsR.DroppedDown = true; }
+            else if ((e.Control && e.KeyCode == Keys.R) || e.KeyCode == Keys.F5) { LogService.Debug($"Hotkey: {(e.Control ? "Ctrl+R" : "F5")} (refresh)"); e.SuppressKeyPress = true; FlashButton(btnRefresh); await RefreshWeaponList(); }
+            else if (e.Control && e.KeyCode is Keys.Up or Keys.Down or Keys.Left or Keys.Right) { LogService.Debug($"Hotkey: Ctrl+{e.KeyCode} (navigate focus)"); e.SuppressKeyPress = true; e.Handled = true; NavigateFocus(e.KeyCode); }
+            #if DEBUG
+                    else if (e.Control && e.Shift && e.KeyCode == Keys.F12)
+                    {
+                        e.SuppressKeyPress = true;
+                        WeaponDamageCalc.Tools.CsvMapperTests.RunAll();
+                        await WeaponDamageCalc.Tools.UndoTests.RunAll(this);
+                    }
+            #endif
+        }
+        catch (Exception ex)
+        {
+            LogService.Error(ex, "Form1_KeyDown");
+        }
     }
     #endregion
 }

@@ -30,19 +30,9 @@ internal static class Program
     [STAThread]
     static int Main(string[] rgArgs)
     {
-        string sCurrentDir = AppContext.BaseDirectory;
-        string sMutexName = @"WeaponDamageCalc_" + Convert.ToHexString(SHA256.HashData(
-            Encoding.UTF8.GetBytes(sCurrentDir.ToLowerInvariant())))[..16];
-        using var hMutex = new Mutex(true, sMutexName, out bool bCreatedNew);
-        if (!bCreatedNew)
-        {
-            LogService.Info("Mutex locked - another instance is already running in this folder");
-            MessageBox.Show("Only one instance of the same folder can be running at once time.",
-                "Mangler - Warning", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return 0;
-        }
-
         var rgCliArgs = new List<string>();
+        string? sLogLevelArg = null;
+        bool bLogLevelNoValue = false;
         for (int i = 0; i < rgArgs.Length; i++)
         {
             if (rgArgs[i].Equals("--darkmode", StringComparison.OrdinalIgnoreCase))
@@ -51,37 +41,50 @@ internal static class Program
                 Form1.bForceLightMode = true;
             else if (rgArgs[i].Equals("--log-level", StringComparison.OrdinalIgnoreCase))
             {
-                //仅当下一个参数存在且不是--开头时才当作value跳过 否则留给下一轮识别
                 if (i + 1 < rgArgs.Length && !rgArgs[i + 1].StartsWith("--"))
+                {
+                    sLogLevelArg = rgArgs[i + 1];
                     i++;
+                }
+                else
+                {
+                    bLogLevelNoValue = true;
+                }
                 continue;
             }
-            else if (rgArgs[i].Equals("--verbose", StringComparison.OrdinalIgnoreCase))
-                rgCliArgs.Add(rgArgs[i]);
             else
                 rgCliArgs.Add(rgArgs[i]);
         }
-
         var rgCliArgsArr = rgCliArgs.ToArray();
+
+        LogService.Enabled = true;
+        LogService.MinLevel = ResolveLogLevel(sLogLevelArg, rgCliArgsArr.Length > 0, bLogLevelNoValue);
+
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            var ex = e.ExceptionObject as Exception
+                ?? new Exception($"Non-Exception: {e.ExceptionObject?.GetType().Name ?? "null"}");
+            try { LogService.Fatal(ex, "UnhandledException"); }
+            catch { }
+            Environment.Exit(iErrException);
+        };
+
+        string sCurrentDir = AppContext.BaseDirectory;
+        string sMutexName = @"WeaponDamageCalc_" + Convert.ToHexString(SHA256.HashData(
+            Encoding.UTF8.GetBytes(sCurrentDir.ToLowerInvariant())))[..16];
+        using var hMutex = new Mutex(true, sMutexName, out bool bCreatedNew);
+        if (!bCreatedNew)
+        {
+            LogService.Warn("Mutex locked - another instance is already running in this folder");
+            if (rgCliArgsArr.Length == 0)
+                MessageBox.Show("Only one instance of the same folder can be running at one time.",
+                    "Mangler - Warning", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return 0;
+        }
 
         if (rgCliArgsArr.Length > 0)
         {
-            var sLogLevelArg = Opt(rgArgs, "--log-level");
-            return RunCliMode(rgCliArgsArr, sLogLevelArg != null ? ParseLogLevel(sLogLevelArg) : LogService.Level.Warn);
-        }
-
-        var sGuiLogLvl = Opt(rgArgs, "--log-level");
-        if (sGuiLogLvl != null)
-        {
-            LogService.Enabled = true;
-            LogService.MinLevel = sGuiLogLvl.ToLowerInvariant() switch
-            {
-                "debug" => LogService.Level.Debug,
-                "info"  => LogService.Level.Info,
-                "warn"  => LogService.Level.Warn,
-                "error" => LogService.Level.Error,
-                _       => LogService.Level.Debug
-            };
+            return RunCliMode(rgCliArgsArr, LogService.MinLevel);
         }
 
         Application.EnableVisualStyles();
@@ -89,34 +92,60 @@ internal static class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) =>
         {
-            LogService.Error(e.Exception, "UI ThreadException");
+            var ex = e.Exception;
+            if (ex is TypeLoadException tle &&
+                tle.StackTrace?.Contains("ReleaseUiaProvider", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                LogService.DebugDebounce("uia_flood", $"UIA exception ignored (expected in trimmed build): {tle.Message}");
+                if (Application.OpenForms.Count == 0) Environment.Exit(0);
+                return;
+            }
+            LogService.Fatal(ex, "UI ThreadException");
             Application.Exit();
         };
         Application.Run(new Form1());
         return 0;
     }
 
-    static LogService.Level ParseLogLevel(string sLevel) => sLevel.ToLowerInvariant() switch
+    static LogService.Level ResolveLogLevel(string? sLogLevelArg, bool bCliMode, bool bLogLevelNoValue = false)
     {
-        "debug" => LogService.Level.Debug,
-        "info"  => LogService.Level.Info,
-        "warn"  => LogService.Level.Warn,
-        "error" => LogService.Level.Error,
-        _       => LogService.Level.Warn
-    };
+        if (!string.IsNullOrEmpty(sLogLevelArg))
+            return ParseLogLevel(sLogLevelArg);
+        if (bLogLevelNoValue)
+            return LogService.Level.Debug;
+        if (bCliMode)
+            return LogService.Level.Info;
+    #if DEBUG
+        return LogService.Level.Debug;
+    #else
+        return LogService.Level.Warn;
+    #endif
+    }
+
+    static LogService.Level ParseLogLevel(string? sLevel) =>
+        sLevel?.ToLowerInvariant() switch
+        {
+            "debug" => LogService.Level.Debug,
+            "info"  => LogService.Level.Info,
+            "warn"  => LogService.Level.Warn,
+            "error" => LogService.Level.Error,
+            "fatal" => LogService.Level.Fatal,//bruh
+            _       => LogService.Level.Debug
+        };
 
     static int RunCliMode(string[] rgArgs, LogService.Level lvlLog)
     {
         LogService.Enabled = true;
         LogService.MinLevel = lvlLog;
         AllocConsole();
-        LogService.Info($"CLI started: {string.Join(" ", rgArgs)} (log level: {lvlLog})");
+        LogService.Info($"CLI started: {MaskPw(rgArgs)} (log level: {lvlLog})");
         int iCode = Task.Run(() => RunCli(rgArgs)).GetAwaiter().GetResult();
         Console.Out.Flush();
-        if (!Console.IsOutputRedirected && (rgArgs[0].Equals("--help", StringComparison.OrdinalIgnoreCase)
-                                        || rgArgs[0].Equals("-h", StringComparison.OrdinalIgnoreCase)
-                                        || rgArgs[0].Equals("/?", StringComparison.OrdinalIgnoreCase)
-                                        || rgArgs[0].Equals("--fuckyou", StringComparison.OrdinalIgnoreCase)))
+        if (!Console.IsOutputRedirected && !Console.IsInputRedirected
+            && (rgArgs[0].Equals("--help", StringComparison.OrdinalIgnoreCase)
+            || rgArgs[0].Equals("-h", StringComparison.OrdinalIgnoreCase)
+            || rgArgs[0].Equals("/?", StringComparison.OrdinalIgnoreCase)
+            || rgArgs[0].Equals("--fuckyou", StringComparison.OrdinalIgnoreCase)))
         {
             Console.WriteLine("\nPress any key to exit...");
             Console.ReadKey();
@@ -142,7 +171,8 @@ Usage:
 Global Options:
   --log-level <debug|info|warn|error>
       Minimum log level written to .\mangler.log
-      (default: GUI=debug, CLI=warn)
+      (default: warn for GUI, info for CLI;
+       debug when --log-level is passed without a value)
       DEBUG  Log everything including control value changes and hotkeys
       INFO   Log operations (save, export, import, wiki actions)
       WARN   Log warnings and errors only
@@ -239,9 +269,60 @@ Examples:
         return sVal.StartsWith("--") ? null : sVal;//value不能是--开头的另一个参数
     }
 
+    static string MaskPw(string[] rgArgs)
+    {
+        var rgMasked = new List<string>();
+        for (int i = 0; i < rgArgs.Length; i++)
+        {
+            if (rgArgs[i].Equals("--pw", StringComparison.OrdinalIgnoreCase) && i + 1 < rgArgs.Length)
+            {
+                rgMasked.Add(rgArgs[i]);
+                rgMasked.Add("***");
+                i++;
+            }
+            else
+            {
+                rgMasked.Add(rgArgs[i]);
+            }
+        }
+        return string.Join(" ", rgMasked);
+    }
+
     static void Verbose(string sMsg, bool bVerbose)
     {
         if (bVerbose) Console.WriteLine($"  [{DateTime.Now:HH:mm:ss}] {sMsg}");
+    }
+
+    static async Task<(string sPage, string? sResult, int iCode)> FetchAndConvertAsync(
+        string sPage, string sScripts, bool bSingle, bool bVerbose)
+    {
+        Verbose($"Fetching: {sPage}", bVerbose);
+        var sSource = await WikiApiService.GetPageSourceAsync(sPage);
+        if (sSource == null)
+        {
+            //反查脚本名
+            var mpIdx = await WikiService.BuildScriptIndexAsync();
+            string? sFound = WikiService.ReverseLookup(sPage, mpIdx);
+            if (sFound != null) { sPage = sFound; sSource = await WikiApiService.GetPageSourceAsync(sFound); }
+        }
+        if (sSource == null) { Console.WriteLine($"Page not found: {sPage}"); return (sPage, null, iErrPageNotFound); }
+        Verbose("Converting...", bVerbose);
+        var sResult = bSingle ? WikiTableConverter.Convert(sSource, sScripts) : WikiService.ConvertWikiSource(sSource, sScripts, null);
+        return (sPage, sResult, iOk);
+    }
+
+    static async Task<(List<string>? rgLinks, int iCode)> FetchWeaponLinksAsync(
+        string sSummaryPage, bool bVerbose)
+    {
+        Verbose($"Fetching summary: {sSummaryPage}", bVerbose);
+        var sSource = await WikiApiService.GetPageSourceAsync(sSummaryPage);
+        if (sSource == null) { Console.WriteLine($"Page not found: {sSummaryPage}"); return (null, iErrPageNotFound); }
+        Verbose("Building script index...", bVerbose);
+        var mpIndex = await WikiService.BuildScriptIndexAsync();
+        if (mpIndex == null) LogService.Warn("FetchWeaponLinksAsync: script index unavailable");
+        var rgLinks = WikiService.ExtractWeaponLinks(sSource, mpIndex);
+        if (rgLinks.Count == 0) { Console.WriteLine("No weapon links found"); return (null, iOk); }
+        return (rgLinks, iOk);
     }
 
     static async Task<int> RunCli(string[] rgArgs)
@@ -296,19 +377,9 @@ Examples:
                     var sScripts = Arg(rgArgs, 2) ?? ".";
                     bool bSingle = HasFlag(rgArgs, "--single");
                     if (sPage == null) { Console.WriteLine("Usage: --wiki-dryrun <page> <scripts_dir> [--single] [--verbose]"); return iErrUsage; }
-                    Verbose($"Fetching: {sPage}", bVerbose);
-                    var sSource = await WikiApiService.GetPageSourceAsync(sPage);
-                    if (sSource == null)
-                    {
-                        //反查脚本名
-                        var mpIdx = await WikiService.BuildScriptIndexAsync();
-                        string? sFound = WikiService.ReverseLookup(sPage, mpIdx);
-                        if (sFound != null) { sPage = sFound; sSource = await WikiApiService.GetPageSourceAsync(sFound); }
-                    }
-                    if (sSource == null) { Console.WriteLine($"Page not found: {sPage}"); return iErrPageNotFound; }
-                    Verbose("Converting...", bVerbose);
-                    var sResult = bSingle ? WikiTableConverter.Convert(sSource, sScripts) : WikiService.ConvertWikiSource(sSource, sScripts, null);
-                    string sFn = sPage.Replace(" ", "_").Replace("/", "_") + ".txt";
+                    var (sResolvedPage, sResult, iCode) = await FetchAndConvertAsync(sPage, sScripts, bSingle, bVerbose);
+                    if (iCode != iOk || sResult == null) return iCode;
+                    string sFn = sResolvedPage.Replace(" ", "_").Replace("/", "_") + ".txt";
                     WikiService.SaveToWikiDir(sFn, sResult);
                     Console.WriteLine($"Saved: {WikiService.GetWikiDir()}\\{sFn}  ({sResult.Split('\n').Length} lines)");
                     return iOk;
@@ -323,21 +394,11 @@ Examples:
                     if (sPage == null || sUser == null || sPw == null) { Console.WriteLine("Usage: --wiki-upload <page> <scripts_dir> --user <u> --pw <p> [--single] [--verbose]"); return iErrUsage; }
                     Verbose("Logging in...", bVerbose);
                     if (!await WikiService.LoginAsync(sUser, sPw)) { Console.WriteLine("Login failed"); return iErrLogin; }
-                    Verbose($"Fetching: {sPage}", bVerbose);
-                    var sSource = await WikiApiService.GetPageSourceAsync(sPage);
-                    if (sSource == null)
-                    {
-                        //反查
-                        var mpIdx = await WikiService.BuildScriptIndexAsync();
-                        string? sFound = WikiService.ReverseLookup(sPage, mpIdx);
-                        if (sFound != null) { sPage = sFound; sSource = await WikiApiService.GetPageSourceAsync(sFound); }
-                    }
-                    if (sSource == null) { Console.WriteLine($"Page not found: {sPage}"); return iErrPageNotFound; }
-                    Verbose("Converting...", bVerbose);
-                    var sResult = bSingle ? WikiTableConverter.Convert(sSource, sScripts) : WikiService.ConvertWikiSource(sSource, sScripts, null);
-                    if (await WikiApiService.IsSameContentAsync(sPage, sResult)) { Console.WriteLine("Unchanged, skip"); return iOk; }
+                    var (sResolvedPage, sResult, iCode) = await FetchAndConvertAsync(sPage, sScripts, bSingle, bVerbose);
+                    if (iCode != iOk || sResult == null) return iCode;
+                    if (await WikiApiService.IsSameContentAsync(sResolvedPage, sResult)) { Console.WriteLine("Unchanged, skip"); return iOk; }
                     Verbose("Uploading...", bVerbose);
-                    bool bOk = await WikiApiService.SavePageAsync(sPage, sResult, "Update weapon data from scripts");
+                    bool bOk = await WikiApiService.SavePageAsync(sResolvedPage, sResult, "Update weapon data from scripts");
                     Console.WriteLine(bOk ? "Saved!" : "Save failed");
                     return bOk ? iOk : iErrException;
                 }
@@ -384,13 +445,8 @@ Examples:
 
     static async Task<int> RunBatchDryrun(string sSummaryPage, string sScriptsDir, bool bSkipCached, bool bVerbose)
     {
-        Verbose($"Fetching summary: {sSummaryPage}", bVerbose);
-        var sSource = await WikiApiService.GetPageSourceAsync(sSummaryPage);
-        if (sSource == null) { Console.WriteLine($"Page not found: {sSummaryPage}"); return iErrPageNotFound; }
-        Verbose("Building script index...", bVerbose);
-        var mpIndex = await WikiService.BuildScriptIndexAsync();
-        var rgLinks = WikiService.ExtractWeaponLinks(sSource, mpIndex);
-        if (rgLinks.Count == 0) { Console.WriteLine("No weapon links found"); return iOk; }
+        var (rgLinks, iCode) = await FetchWeaponLinksAsync(sSummaryPage, bVerbose);
+        if (rgLinks == null) return iCode;
 
         string sWikiDir = WikiService.GetWikiDir();
         Directory.CreateDirectory(sWikiDir);
@@ -438,13 +494,8 @@ Examples:
 
     static async Task<int> RunBatchUpload(string sSummaryPage, string sScriptsDir, bool bVerbose)
     {
-        Verbose($"Fetching summary: {sSummaryPage}", bVerbose);
-        var sSource = await WikiApiService.GetPageSourceAsync(sSummaryPage);
-        if (sSource == null) { Console.WriteLine($"Page not found: {sSummaryPage}"); return iErrPageNotFound; }
-        Verbose("Building script index...", bVerbose);
-        var mpIndex = await WikiService.BuildScriptIndexAsync();
-        var rgLinks = WikiService.ExtractWeaponLinks(sSource, mpIndex);
-        if (rgLinks.Count == 0) { Console.WriteLine("No weapon links found"); return iOk; }
+        var (rgLinks, iCode) = await FetchWeaponLinksAsync(sSummaryPage, bVerbose);
+        if (rgLinks == null) return iCode;
 
         string sWikiDir = WikiService.GetWikiDir();
         if (!Directory.Exists(sWikiDir)) { Console.WriteLine("No wiki folder found. Run --batch-dryrun first."); return iErrUsage; }
@@ -508,26 +559,28 @@ Examples:
         //构建索引用于token查找的fallback和wiki查重
         Verbose("Building script index...", bVerbose);
         Dictionary<string, string>? mpIndex = await WikiService.BuildScriptIndexAsync();
+        if (mpIndex == null)
+            LogService.Warn("RunGenerate: script index unavailable, title mapping may be inaccurate");
+        var mpScriptToTitle = WikiService.BuildScriptToTitleIndex(mpIndex);
         Verbose("Generating pages...", bVerbose);
         var rgGenerated = WikiPageGenerator.GenerateAll(sScriptsDir, sResourceDir, mpTokens, mpLoadout,
             sDefaultTemplate, sLmgTemplate, sPistolTemplate, sShortTemplate, new HashSet<string>(), mpIndex);
         Verbose($"Generated: {rgGenerated.Count} pages", bVerbose);
+
+        //获取wiki真实标题 否则用生成器标题
+        string GetWikiTitle(WikiPageGenerator.GeneratedPage gpPage)
+        {
+            if (mpScriptToTitle.TryGetValue(gpPage.ScriptName, out string? sTitle) && !string.IsNullOrEmpty(sTitle))
+                return sTitle;
+            return gpPage.Title;
+        }
 
         //--check-wiki时批量查询已存在页面
         HashSet<string> hsExisting = new();
         if (bCheckWiki)
         {
             Verbose("Checking wiki for existing pages...", bVerbose);
-            //用索引映射获取wiki真实标题 否则用生成器标题
-            var rgTitles = rgGenerated.Select(gpPage =>
-            {
-                if (mpIndex != null)
-                {
-                    var kvpMatch = mpIndex.FirstOrDefault(kvp => kvp.Value.Equals(gpPage.ScriptName, StringComparison.OrdinalIgnoreCase));
-                    if (!string.IsNullOrEmpty(kvpMatch.Key)) return kvpMatch.Key;
-                }
-                return gpPage.Title;
-            }).ToList();
+            var rgTitles = rgGenerated.Select(GetWikiTitle).ToList();
             hsExisting = await WikiApiService.GetExistingTitlesAsync(rgTitles);
             Verbose($"Existing on wiki: {hsExisting.Count}", bVerbose);
         }
@@ -538,13 +591,7 @@ Examples:
         {
             if (!bIncludeExisting && bCheckWiki)
             {
-                string sWikiTitle = gpPage.Title;
-                if (mpIndex != null)
-                {
-                    var kvpMatch = mpIndex.FirstOrDefault(kvp => kvp.Value.Equals(gpPage.ScriptName, StringComparison.OrdinalIgnoreCase));
-                    if (!string.IsNullOrEmpty(kvpMatch.Key)) sWikiTitle = kvpMatch.Key;
-                }
-                if (hsExisting.Contains(sWikiTitle)) continue;
+                if (hsExisting.Contains(GetWikiTitle(gpPage))) continue;
             }
 
             string sFn = Path.Combine(sOutputDir, gpPage.Title.Replace(" ", "_").Replace("/", "_") + ".txt");
